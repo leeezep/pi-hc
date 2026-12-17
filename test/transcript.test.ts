@@ -28,15 +28,15 @@ test('childSessionDir: default workspace nesting, custom session dir, and alread
   assert.equal(childSessionDir('', '/repo', '/repo/sub'), undefined);
   assert.equal(
     childSessionDir('/agents/sessions/--repo--', '/repo', '/repo/sub'),
-    '/agents/sessions/--repo-sub--/hc-children',
+    join('/agents/sessions/--repo-sub--', 'hc-children'),
   );
   assert.equal(
     childSessionDir('/custom/sessions', '/repo', '/other'),
-    '/custom/sessions/hc-children',
+    join('/custom/sessions', 'hc-children'),
   );
   assert.equal(
     childSessionDir('/agents/sessions/--repo--/hc-children', '/repo', '/repo/sub'),
-    '/agents/sessions/--repo-sub--/hc-children',
+    join('/agents/sessions', '--repo-sub--', 'hc-children'),
   );
 });
 
