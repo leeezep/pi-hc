@@ -9,7 +9,7 @@ function result(over: Partial<WaitResult>): WaitResult {
   return { terminal: 'parent', ended: false, reason: 'timeout', turn: 0, children: [], ...over };
 }
 
-test('agents wait uses native children:any/all and returns immediately for parent messages', async () => {
+test('hc_agents wait uses native children:any/all and returns immediately for parent messages', async () => {
   const parent = terminalInfo({ id: 'parent' });
   const child = terminalInfo({ id: 'child', parent: 'parent', status: 'working' });
   const calls: Array<{ id: string; opts?: Record<string, unknown> }> = [];
@@ -23,7 +23,7 @@ test('agents wait uses native children:any/all and returns immediately for paren
   });
   const pi = fakePi();
   registerAgentsTool(pi as never, { client, env: { socketPath: '/sock', terminalId: 'parent' } });
-  const execute = pi.tools.get('agents')!.execute!;
+  const execute = pi.tools.get('hc_agents')!.execute!;
   const message = await execute('tc', { action: 'wait', timeout: 30 }, undefined, undefined, {}) as {
     details: { messageWake: boolean; from: string; timedOut: boolean; stopReason: string; agents: unknown[] };
   };
@@ -39,7 +39,7 @@ test('agents wait uses native children:any/all and returns immediately for paren
   assert.deepEqual(calls[1]!.opts, { timeout: 5, children: 'all', signal: undefined });
 });
 
-test('agents wait message wake projects the source child, not the waiter root', async () => {
+test('hc_agents wait message wake projects the source child, not the waiter root', async () => {
   const parent = terminalInfo({
     id: 'parent',
     labels: { [SESSION_FILE_LABEL_KEY]: '/root.jsonl', [SESSION_ID_LABEL_KEY]: 'root-session' },
@@ -60,7 +60,7 @@ test('agents wait message wake projects the source child, not the waiter root', 
   });
   const pi = fakePi();
   registerAgentsTool(pi as never, { client, env: { socketPath: '/sock', terminalId: 'parent' } });
-  const execute = pi.tools.get('agents')!.execute!;
+  const execute = pi.tools.get('hc_agents')!.execute!;
   const wake = await execute('tc', { action: 'wait', timeout: 30 }, undefined, undefined, {}) as {
     details: {
       messageWake: boolean;
@@ -78,7 +78,7 @@ test('agents wait message wake projects the source child, not the waiter root', 
   assert.equal(wake.details.cost.available, false, 'root session cost must not be projected onto the child wake');
 });
 
-test('agents wait targets direct children, projects stopReason/cost and validates timeout', async () => {
+test('hc_agents wait targets direct children, projects stopReason/cost and validates timeout', async () => {
   const parent = terminalInfo({ id: 'parent' });
   const child = terminalInfo({ id: 'child', parent: 'parent', state: 'finished', status: 'done', exitCode: 0, labels: { 'pihc.agent': '1' } });
   const client = fakeCore({
@@ -88,7 +88,7 @@ test('agents wait targets direct children, projects stopReason/cost and validate
   });
   const pi = fakePi();
   registerAgentsTool(pi as never, { client, env: { socketPath: '/sock', terminalId: 'parent' } });
-  const execute = pi.tools.get('agents')!.execute!;
+  const execute = pi.tools.get('hc_agents')!.execute!;
   const completed = await execute('tc', { action: 'wait', target: 'child' }, undefined, undefined, {}) as {
     details: { stopReason: string; cost: { available: boolean }; timedOut: boolean };
   };
@@ -99,7 +99,7 @@ test('agents wait targets direct children, projects stopReason/cost and validate
   await assert.rejects(execute('tc', { action: 'wait', target: 'other' }, undefined, undefined, {}) as Promise<unknown>, /not a managed direct child/);
 });
 
-test('depth-2 agents can wait/read but cannot renew, stop, or rm', async () => {
+test('depth-2 hc_agents can wait/read but cannot renew, stop, or rm', async () => {
   const parent = terminalInfo({ id: 'parent' });
   const child = terminalInfo({ id: 'child', parent: 'parent' });
   const client = fakeCore({
@@ -112,7 +112,7 @@ test('depth-2 agents can wait/read but cannot renew, stop, or rm', async () => {
     env: { socketPath: '/sock', terminalId: 'parent' },
     getDepthPolicy: () => ({ depth: 2, maxDepth: 2, readOnly: true, canSpawn: false }),
   });
-  const execute = pi.tools.get('agents')!.execute!;
+  const execute = pi.tools.get('hc_agents')!.execute!;
   for (const action of ['renew', 'stop', 'rm']) {
     await assert.rejects(execute('tc', { action, target: 'child', task: 'x' }, undefined, undefined, {}) as Promise<unknown>, /read-only/);
   }

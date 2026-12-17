@@ -26,13 +26,13 @@ pi -e /path/to/pi-hc/src/index.ts
 
 ## 使用
 
-1. 启动 herdr-core，打开一个终端（`hc run --bg pi` 或 Herdr app 新建终端），在终端里运行 `pi`。扩展检测到 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET` 后开始工作；未检测到时会给出 warning，且不注册 `hc_agent`、`agents` 工具和 widget（仅保留不依赖 herdr 的 `ask_user_question`）。
+1. 启动 herdr-core，打开一个终端（`hc run --bg pi` 或 Herdr app 新建终端），在终端里运行 `pi`。扩展检测到 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET` 后开始工作；未检测到时会给出 warning，且不注册 `hc_agent`、`hc_agents` 工具和 widget（仅保留不依赖 herdr 的 `ask_user_question`）。
 2. 可用工具：
-   - `agents`：`list` / `ls` / `send` / `read` / `renew` / `stop` / `rm`。消息通过 hc `terminal.send` 进入目标 PTY（带 `<hc from="...">`）；兄弟 worker 可用 `list` + `send` 互相协作，`read` 不能读取兄弟 transcript（只支持直系子代理或 peer）；`read` 通过 core `file.read` 分块读取 transcript，失败回退屏幕。
-   - `hc_agent`（配合 Herdr）：`spawn` / `resume` / `list` / `help`。`spawn` 在 herdr-core 子终端里启动隔离 Pi 会话（Herdr app 将其列在当前 agent 下或指定 tab 中），通过 hc `terminal.send` 发送初始任务；worker 用 `agents action send` 汇报。`spawn` 可选 `model` 选择模型；追加 `:level` 后缀（`off`…`max`，例如 `provider/model:high` 或 `:high`）覆盖 profile 的 `thinking` 默认值。没有后缀时使用 profile 默认值，否则继承父会话模型/thinking。可选 `contextWindow`（正整数 token）覆盖该子会话的上下文窗口。模型、thinking 和 contextWindow 均写入历史并在 `resume` 时恢复。worker 可用 `agents action list`/`send` 发现并联系兄弟 worker（兄弟之间不能互相 `read`）；主 agent 根据用户任务判断是否需要访问兄弟代理的直系子代理，如需则在任务 prompt 中说明协作路径。
+   - `hc_agents`：`list` / `ls` / `send` / `inbox` / `ack` / `read` / `wait` / `stats` / `renew` / `stop` / `rm`。消息通过 hc `terminal.send` 进入目标 PTY（带 `<hc from="...">`）；兄弟 worker 可用 `list` + `send` 互相协作，`read` 不能读取兄弟 transcript（只支持直系子代理或 peer）；`read` 通过 core `file.read` 分块读取 transcript，失败回退屏幕。
+   - `hc_agent`（配合 Herdr）：`spawn` / `resume` / `fork` / `list` / `help`。`spawn` 在 herdr-core 子终端里启动隔离 Pi 会话（Herdr app 将其列在当前 agent 下或指定 tab 中），通过 hc `terminal.send` 发送初始任务；worker 用 `hc_agents action send` 汇报。`spawn` 可选 `model` 选择模型；追加 `:level` 后缀（`off`…`max`，例如 `provider/model:high` 或 `:high`）覆盖 profile 的 `thinking` 默认值。没有后缀时使用 profile 默认值，否则继承父会话模型/thinking。可选 `contextWindow`（正整数 token）覆盖该子会话的上下文窗口。模型、thinking 和 contextWindow 均写入历史并在 `resume` 时恢复。worker 可用 `hc_agents action list`/`send` 发现并联系兄弟 worker（兄弟之间不能互相 `read`）；主 agent 根据用户任务判断是否需要访问兄弟代理的直系子代理，如需则在任务 prompt 中说明协作路径。
    - `ask_user_question`：交互式提问，阻塞时由 Pi 原生 OSC 7501 标记 blocked。
 3. 子 agent 用 `pihc.agent=1`、`pihc.task` 标记；root Pi 带 `pihc.peer=1`。不指定 `tab` 时 Herdr app 将其列为父 agent 下的 sub-agent；指定 `tab` 才放入对应 tab。
-4. Pi TUI 默认在编辑器上方（`aboveEditor`）显示一个 FleetView 风格的静态 widget，列出当前存活的直系 subagent：顶部一行摘要（如 `1 active agent · 1 subagent`），每个 child 一行 `<地址> · <状态> · <任务> · <当前行为> · <耗时> · <轮数> · <步数> · 主 footer 同格式的 token/缓存/上下文统计`，例如 `    t2 · done · check package metadata · 4m37s · 3 turns · 12 steps · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`；不支持交互导航或操作。可在 Pi 设置中配置 `"pi-hc": { "widgetPlacement": "belowEditor" }` 移到编辑器下方（默认 `aboveEditor`）。worker 在关键节点通过 `pihc.activity` 标签发布当前行为，默认中文，`PI_HC_LANG=en` 可切换英文；任务完成后已运行时长冻结。上下文窗口覆盖通过 `pihc.context-window` 标签同时影响压缩阈值与 widget 统计，统计中的 `(auto)` 对应 Pi 自动压缩指示器。Herdr app 侧边栏展示完整状态。
+4. Pi TUI 默认在编辑器上方（`aboveEditor`）显示一个 FleetView 风格的静态 widget，列出当前存活的直系 subagent：顶部一行摘要（如 `1 active agent · 1 subagent`），每个 child 一行 `<任务>  <状态>  <模型>  <当前行为>  <耗时>  <轮数>  <步数>  <主 footer 同格式的 token/缓存/上下文统计>`，例如 `    check package metadata  done  auto/deepseek-v4.1-flash  4m37s  3 turns  12 steps  ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`；不支持交互导航或操作。可在 Pi 设置中配置 `"pi-hc": { "widgetPlacement": "belowEditor" }` 移到编辑器下方（默认 `aboveEditor`）。worker 在关键节点通过 `pihc.activity` 标签发布当前行为，默认中文，`PI_HC_LANG=en` 可切换英文；任务完成后已运行时长冻结。上下文窗口覆盖通过 `pihc.context-window` 标签同时影响压缩阈值与 widget 统计，统计中的 `(auto)` 对应 Pi 自动压缩指示器。Herdr app 侧边栏展示完整状态。
 5. 子会话出错、阻塞或结束时未汇报，会向同为 pi-hc agent 的父终端发送自动通知；不会向普通 shell 父终端注入消息。
 6. core 或 app 重启后不恢复子终端；父会话用 `/resume` 恢复，历史记录里的任务可用 `hc_agent(action: "resume", taskId)` 新开子终端。
 
@@ -76,7 +76,7 @@ tools: read, grep, find, ls
 ## 已知限制
 
 - 仅本地能力，不支持 `--on` / 跨机器 peering。
-- worker 目前不注册 `hc_agent` 工具（禁用嵌套委派），通过 `agents` 汇报和协作。
+- worker 默认支持嵌套委派（`maxDepth` 默认 2）；depth 2 为只读，不注册 `hc_agent`、不能再 spawn，也不能 renew/stop/rm，只通过 `hc_agents` 读取和协作。
 - `terminal.send` 目标处于 blocked 时会拒绝发送；自动通知是尽力而为。
 - TUI widget 每 1.5 秒通过 core `terminal.list` 刷新子列表，并通过 core `file.read` 的 `offset`/`limit` 分块增量读取子会话 JSONL 计算指标；RPC/print 模式不显示。
 - 已裁剪：todo、写锁、worktree/isolate、JEV/模型路由、compaction/observation、efficiency 日志、旧 pipe/poller、`terminal` 工具。

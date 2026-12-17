@@ -116,7 +116,7 @@ test('readTranscript rejects empty, malformed and wrong-session headers', async 
   );
 });
 
-test('agents action read uses chunked file.read for transcript, screen, and auto fallback', async (t) => {
+test('hc_agents action read uses chunked file.read for transcript, screen, and auto fallback', async (t) => {
   const root = withRoot(t);
   const sessionFile = join(root, 's2.jsonl');
   const header = { type: 'session', id: 'sess-child' };
@@ -167,7 +167,7 @@ test('agents action read uses chunked file.read for transcript, screen, and auto
     client,
     env: { socketPath: '/tmp/hc.sock', terminalId: 't0' },
   });
-  const execute = pi.tools.get('agents')!.execute!;
+  const execute = pi.tools.get('hc_agents')!.execute!;
 
   const transcript = await execute('tc', { action: 'read', target: 't2', source: 'transcript', limit: 1 }, undefined, undefined, {}) as {
     details: { source: string; session_file: string; messages: Array<{ role: string; text: string }> };

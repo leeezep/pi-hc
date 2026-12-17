@@ -11,7 +11,7 @@ export const MAX_DEPTH_LABEL_KEY = 'pihc.max-depth';
 export const FORK_LABEL_KEY = 'pihc.fork-of';
 
 /** The leaf allowlist deliberately excludes bash, codemode, edit, write and every unknown tool. */
-export const READ_ONLY_TOOLS = ['read', 'grep', 'find', 'ls', 'agents'] as const;
+export const READ_ONLY_TOOLS = ['read', 'grep', 'find', 'ls', 'hc_agents'] as const;
 
 export interface DepthPolicy {
   depth: number;

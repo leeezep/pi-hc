@@ -1,7 +1,7 @@
 /**
  * pi-hc extension entry point (lightweight local herdr integration).
  *
- * Keeps: hc core client, local agent family + `agents` tool, hc PTY messaging, health notices,
+ * Keeps: hc core client, local agent family + `hc_agents` tool, hc PTY messaging, health notices,
  * chunked transcript reads, agent profiles, subagent spawn/resume, ask_user_question, and a
  * minimal TUI widget listing live direct subagents.
  */

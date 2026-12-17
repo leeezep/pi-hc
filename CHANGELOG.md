@@ -6,11 +6,12 @@ pi shows the entries newer than your last seen version under "Extension Updates"
 
 ### Changed
 
+- Renamed the `agents` family/control tool to `hc_agents` (parallel to `hc_agent`). Existing agent-profile tool entries using the legacy `agents` / `+agents` / `-agents` spellings are normalized automatically.
 - TUI widget rows now lead with the task label instead of the herdr-core terminal address; task labels longer than 24 display columns are truncated with `…`.
 
 ### Fixed
 
-- `agents wait` message wake now projects the source child's `stopReason` and cost instead of the waiter root's session.
+- `hc_agents wait` message wake now projects the source child's `stopReason` and cost instead of the waiter root's session.
 
 ## [0.4.0] - 2026-12-17
 

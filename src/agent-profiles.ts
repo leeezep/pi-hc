@@ -133,15 +133,22 @@ function wildcardMatch(pattern: string, value: string): boolean {
 /** Translate profile tools: keep coordination and (except at the leaf) nested spawning available. */
 export function piHcAgentTools(entries: readonly string[]): string[] {
   if (entries.length === 0) return [];
-  const tools = [...entries];
-  const modifierMode = entries[0]!.startsWith('+') || entries[0]!.startsWith('-');
-  const exact = (name: string): boolean => entries.includes(name);
+  // Accept the old `agents` name in existing profiles while emitting only the renamed tool.
+  const normalized = entries.map((entry) => {
+    if (entry === 'agents') return 'hc_agents';
+    if (entry === '+agents') return '+hc_agents';
+    if (entry === '-agents') return '-hc_agents';
+    return entry;
+  });
+  const tools = [...normalized];
+  const modifierMode = normalized[0]!.startsWith('+') || normalized[0]!.startsWith('-');
+  const exact = (name: string): boolean => normalized.includes(name);
   if (modifierMode) {
-    if (!exact('+agents') && !exact('-agents')) tools.push('+agents');
+    if (!exact('+hc_agents') && !exact('-hc_agents')) tools.push('+hc_agents');
     if (!exact('+hc_agent') && !exact('-hc_agent')) tools.push('+hc_agent');
   } else {
-    if (!entries.some((entry) => entry === 'agents' || (entry.includes('*') && wildcardMatch(entry, 'agents')))) tools.push('agents');
-    if (!entries.some((entry) => entry === 'hc_agent' || (entry.includes('*') && wildcardMatch(entry, 'hc_agent')))) tools.push('hc_agent');
+    if (!normalized.some((entry) => entry === 'hc_agents' || (entry.includes('*') && wildcardMatch(entry, 'hc_agents')))) tools.push('hc_agents');
+    if (!normalized.some((entry) => entry === 'hc_agent' || (entry.includes('*') && wildcardMatch(entry, 'hc_agent')))) tools.push('hc_agent');
   }
   return tools;
 }

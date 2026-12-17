@@ -143,7 +143,7 @@ test('terminalNameForTask sanitizes descriptions and spawnWorker retries name_ta
   assert.equal(spawned.paneId, 't2');
 });
 
-test('agents tool action list returns the local family view and honors include_finished', async () => {
+test('hc_agents tool action list returns the local family view and honors include_finished', async () => {
   const self = terminalInfo({ id: 't0', labels: agentLabels(true), status: 'idle', statusApp: 'pi' });
   const peer = terminalInfo({ id: 't9', state: 'finished', labels: agentLabels(true) });
   const child = terminalInfo({ id: 't2', parent: 't0', labels: agentLabels(false) });
@@ -160,7 +160,7 @@ test('agents tool action list returns the local family view and honors include_f
     client,
     env: { socketPath: '/tmp/hc-test.sock', terminalId: 't0' },
   });
-  const execute = pi.tools.get('agents')!.execute!;
+  const execute = pi.tools.get('hc_agents')!.execute!;
   const live = await execute('tc', { action: 'list' }, undefined, undefined, {}) as {
     content: Array<{ text: string }>;
     details: { children: Array<{ address: string }>; peers: unknown[] };

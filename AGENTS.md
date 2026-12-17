@@ -4,7 +4,7 @@ Read `README.md`, `CHANGELOG.md`, `docs/INSTALL.md`, and `skills/pi-hc-dev/SKILL
 
 ## Product scope
 
-- `pi-hc` is a lightweight local Pi extension for herdr-core (`hc`): `hc_agent` child terminals, `agents` family/control tools, profiles, health notices, transcripts, and the FleetView TUI widget for live direct subagents.
+- `pi-hc` is a lightweight local Pi extension for herdr-core (`hc`): `hc_agent` child terminals, `hc_agents` family/control tools, profiles, health notices, transcripts, and the FleetView TUI widget for live direct subagents.
 - Do not modify or depend on changes to the Herdr app, its mods, or herdr-core. Herdr renders hc status; pi-hc uses typed herdr-core RPCs, `terminal.send`, native `terminal.wait`, and core `file.read`.
 - There is no local mailbox transport, workflow scheduler, or background daemon. Messages go through hc PTY `terminal.send` and arrive as `<hc from="...">`; transcript reads are paged through core `file.read` with `offset`/`limit`. The JSONL journal under `<agentRoot>/pi-hc/messages/` complements the non-durable hc wake slot; it is not a second transport.
 - Work stays local to the current core family: parent, direct children, siblings, and same-core root peers. Do not add cross-machine peering.
@@ -13,7 +13,7 @@ Read `README.md`, `CHANGELOG.md`, `docs/INSTALL.md`, and `skills/pi-hc-dev/SKILL
 
 - `src/core-client.ts` is the only socket adapter. Other modules use its typed `CoreClientLike`; do not scatter raw socket code or shell out to `hc` CLI for RPCs.
 - `src/message-journal.ts` is append-only (outbox/inbox/ack). A `send` receipt means hc pasted and submitted the text, never that the model read it; never retry PTY send after a storage failure.
-- `src/agent-policy.ts` owns depth and tool allowlists. Depth 2 leaves are read-only (`read`, `grep`, `find`, `ls`, `agents`) and cannot spawn or run renew/stop/rm.
+- `src/agent-policy.ts` owns depth and tool allowlists. Depth 2 leaves are read-only (`read`, `grep`, `find`, `ls`, `hc_agents`) and cannot spawn or run renew/stop/rm.
 - `src/agent-capacity.ts` is advisory only. `maxActiveSubagents` (default 8, tree-wide, root excluded) is a soft warning and must never block spawn/resume/fork; an explicit root user request to create 100 agents must proceed.
 - `src/agents-widget.ts` is a static FleetView-style widget; keep the 10-line limit. Rows use fixed two-space column gaps padded by terminal display width (CJK counts as two columns) so model/status/task/activity/metrics align.
 - `src/i18n.ts` localizes worker activity phrases only (`PI_HC_LANG`, default Chinese). Tool names, descriptions, `promptGuidelines`, and schema descriptions stay in English.
@@ -37,7 +37,7 @@ Borrowed from official Pi, `nicobailon/pi-subagents`, and sibling Pi plugins:
 - Use `withCleanup`/`TempHome` for temp state and fake `CoreClientLike` for unit tests. Do not write to real user state, sleep-poll, or depend on a live herdr-core socket in unit tests.
 - Every behavior change needs a regression test; keep mock failures honest (fault injection for journal partial failure, reservation cleanup, timeout/abort). Preserve `test/extension-loading.test.ts` and `test/host-compatibility.test.ts`.
 - When upgrading the Pi host, update/check `test/host-compatibility.test.ts` (manifest, public exports, skill discovery, minimum Pi version) and run the real `DefaultResourceLoader` smoke. Pi 1.10.x is the tested baseline; missing host APIs must fail explicitly rather than be emulated silently.
-- Do not use `sleep` or repeated list calls to wait for agents; use native `agents wait`/hc events and inbox/ack semantics.
+- Do not use `sleep` or repeated list calls to wait for agents; use native `hc_agents wait`/hc events and inbox/ack semantics.
 
 ## Soft capacity and limits
 

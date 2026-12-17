@@ -65,7 +65,7 @@ export function describeToolActivity(
       return m.waitingForAnswer;
     case 'codemode':
       return m.executingCode;
-    case 'agents': {
+    case 'hc_agents': {
       const action = oneLine(r.action);
       if (action === 'list') return m.listingAgents;
       if (action === 'send') return m.sendingToAgent;

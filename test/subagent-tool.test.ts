@@ -329,7 +329,7 @@ test('subagent spawn: profile validation runs before any terminal side effect; p
   assert.equal(launch.filePath, profileFile);
   assert.match(launch.digest, /^[a-f0-9]{64}$/);
   assert.equal(argv.includes('--no-context-files'), true);
-  assert.equal(argv[argv.indexOf('--tools') + 1], 'read,grep,agents,hc_agent');
+  assert.equal(argv[argv.indexOf('--tools') + 1], 'read,grep,hc_agents,hc_agent');
   assert.match(result.content[0]!.text, /Agent: reviewer — Review changes\./);
   const history = readHistory(preferredHistoryFile(home.path, repo));
   assert.deepEqual(history.at(-1)!.agentProfile, launch);
@@ -454,7 +454,7 @@ test('subagent resume: restores profile args, resumes session, and refuses the m
   assert.equal(argv[argv.indexOf('--session') + 1], sessionFile);
   assert.deepEqual(JSON.parse(argv[argv.indexOf(`--${AGENT_PROFILE_FLAG}`) + 1]!), plan.launch);
   assert.equal(argv.includes('--no-context-files'), true);
-  assert.equal(argv[argv.indexOf('--tools') + 1], 'read,grep,agents,hc_agent');
+  assert.equal(argv[argv.indexOf('--tools') + 1], 'read,grep,hc_agents,hc_agent');
   const rows = readHistory(historyFile);
   assert.equal(rows.at(-1)!.paneId, 't7');
   assert.equal(rows.at(-1)!.revivedFrom, 'old-pane');

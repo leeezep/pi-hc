@@ -69,7 +69,7 @@ export function registerAgentLimits(pi: LimitPi, deps: LimitDeps): void {
     try {
       pi.sendMessage({
         customType: 'pi-hc.limit',
-        content: `You reached ${summary.limit}=${limit}. Do not stop or kill yourself. Wrap up the current bounded work, avoid new side effects, and send a concise parent report with agents action send, including remaining work.`,
+        content: `You reached ${summary.limit}=${limit}. Do not stop or kill yourself. Wrap up the current bounded work, avoid new side effects, and send a concise parent report with hc_agents action send, including remaining work.`,
         display: false,
         details: summary,
       }, { deliverAs: 'steer' });

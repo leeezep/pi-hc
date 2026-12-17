@@ -1,4 +1,4 @@
-/** agents tool: global ls, session-preserving renew orchestration, stop/rm and receipts. */
+/** hc_agents tool: global ls, session-preserving renew orchestration, stop/rm and receipts. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -32,7 +32,7 @@ function labelCore(terminals: TerminalInfo[]) {
   return { client, records, labels };
 }
 
-test('agents ls lists every core terminal with labels and honors include_finished', async () => {
+test('hc_agents ls lists every core terminal with labels and honors include_finished', async () => {
   const calls: Array<{ labels?: Record<string, string>; all?: boolean } | undefined> = [];
   const live = terminalInfo({ id: 't1', status: 'idle', statusApp: 'pi', labels: { role: 'worker' } });
   const done = terminalInfo({ id: 't2', state: 'finished', statusApp: 'pi', exitCode: 0 });
@@ -47,11 +47,11 @@ test('agents ls lists every core terminal with labels and honors include_finishe
     client,
     env: { socketPath: '/tmp/hc.sock', terminalId: 't0' },
   });
-  const tool = pi.tools.get('agents')!;
+  const tool = pi.tools.get('hc_agents')!;
   const description = typeof tool.description === 'string' ? tool.description : '';
   assert.match(description, /Sibling workers can coordinate/i);
   assert.match(description, /siblings cannot read each other/i);
-  assert.ok(tool.promptGuidelines?.some((line) => /Sibling workers can coordinate/i.test(line) && /agents action read cannot read a sibling/i.test(line)));
+  assert.ok(tool.promptGuidelines?.some((line) => /Sibling workers can coordinate/i.test(line) && /hc_agents action read cannot read a sibling/i.test(line)));
   const execute = tool.execute!;
   const all = await execute('tc', { action: 'ls', include_finished: true }, undefined, undefined, {}) as {
     details: { terminals: Array<{ address: string; labels: Record<string, string> }> };
@@ -63,7 +63,7 @@ test('agents ls lists every core terminal with labels and honors include_finishe
   assert.deepEqual(calls.at(-1), {});
 });
 
-test('agents renew delegates to session-preserving resume and returns its real send receipt', async () => {
+test('hc_agents renew delegates to session-preserving resume and returns its real send receipt', async () => {
   const self = terminalInfo({ id: 't2', name: 'master', status: 'working', statusApp: 'pi', labels: agentLabels(false) });
   const child = terminalInfo({
     id: 't3', createdMs: 30, parent: 't2', status: 'idle', statusApp: 'pi',
@@ -86,7 +86,7 @@ test('agents renew delegates to session-preserving resume and returns its real s
       };
     },
   });
-  const execute = pi.tools.get('agents')!.execute!;
+  const execute = pi.tools.get('hc_agents')!.execute!;
   const result = await execute('tc', {
     action: 'renew', target: 't3', task: 'new task body', maxTurns: 4,
   }, undefined, undefined, {}) as {
@@ -101,7 +101,7 @@ test('agents renew delegates to session-preserving resume and returns its real s
   h.records.set('t3', { ...child, status: 'working' });
   await assert.rejects(
     execute('tc', { action: 'renew', target: 't3', task: 'x' }, undefined, undefined, {}) as Promise<unknown>,
-    /is working.*agents action stop/,
+    /is working.*hc_agents action stop/,
   );
   await assert.rejects(
     execute('tc', { action: 'renew', target: 't9', task: 'x' }, undefined, undefined, {}) as Promise<unknown>,
@@ -109,7 +109,7 @@ test('agents renew delegates to session-preserving resume and returns its real s
   );
 });
 
-test('agents renew fails without /new or a second delivery when resume is unavailable', async () => {
+test('hc_agents renew fails without /new or a second delivery when resume is unavailable', async () => {
   const self = terminalInfo({ id: 't2', status: 'working', statusApp: 'pi', labels: agentLabels(false) });
   const child = terminalInfo({
     id: 't3', createdMs: 30, parent: 't2', status: 'idle', statusApp: 'pi',
@@ -122,12 +122,12 @@ test('agents renew fails without /new or a second delivery when resume is unavai
     env: { socketPath: '/tmp/hc.sock', terminalId: 't2' },
   });
   await assert.rejects(
-    pi.tools.get('agents')!.execute!('tc', { action: 'renew', target: 't3', task: 'new task' }, undefined, undefined, {}) as Promise<unknown>,
+    pi.tools.get('hc_agents')!.execute!('tc', { action: 'renew', target: 't3', task: 'new task' }, undefined, undefined, {}) as Promise<unknown>,
     /session resume is not available/,
   );
 });
 
-test('agents stop interrupts/kills a child and rm kills then removes it', async () => {
+test('hc_agents stop interrupts/kills a child and rm kills then removes it', async () => {
   const make = (over: Partial<TerminalInfo> = {}) => {
     const self = terminalInfo({ id: 't2', status: 'working', statusApp: 'pi', labels: agentLabels(false) });
     const child = terminalInfo({
@@ -156,7 +156,7 @@ test('agents stop interrupts/kills a child and rm kills then removes it', async 
   };
 
   const first = make();
-  const interrupted = await first.pi.tools.get('agents')!.execute!(
+  const interrupted = await first.pi.tools.get('hc_agents')!.execute!(
     'tc', { action: 'stop', target: 't3' }, undefined, undefined, {},
   ) as { details: { action: string; outcome: string; stopReason: string; cost: { available: boolean } } };
   assert.equal(interrupted.details.action, 'interrupt');
@@ -165,7 +165,7 @@ test('agents stop interrupts/kills a child and rm kills then removes it', async 
   assert.equal(interrupted.details.cost.available, false);
 
   const second = make();
-  const removed = await second.pi.tools.get('agents')!.execute!(
+  const removed = await second.pi.tools.get('hc_agents')!.execute!(
     'tc', { action: 'rm', target: 't3' }, undefined, undefined, {},
   ) as { details: { removed: boolean; stopReason: string } };
   assert.equal(removed.details.removed, true);
@@ -173,14 +173,14 @@ test('agents stop interrupts/kills a child and rm kills then removes it', async 
   assert.deepEqual(second.calls, ['kill:t3', 'rm:t3']);
 
   const third = make();
-  const killed = await third.pi.tools.get('agents')!.execute!(
+  const killed = await third.pi.tools.get('hc_agents')!.execute!(
     'tc', { action: 'stop', target: 't3', stop_action: 'kill' }, undefined, undefined, {},
   ) as { details: { action: string } };
   assert.equal(killed.details.action, 'kill');
   assert.deepEqual(third.calls, ['kill:t3']);
 });
 
-test('agents send uses hc terminal.send, reports parent deliveries, and notifies the parent on sibling failure', async (t) => {
+test('hc_agents send uses hc terminal.send, reports parent deliveries, and notifies the parent on sibling failure', async (t) => {
   const state = await mkdtemp(join(tmpdir(), 'pi-hc-agents-send-'));
   t.after(() => rm(state, { recursive: true, force: true }));
   const previous = process.env.PI_CODING_AGENT_DIR;
@@ -207,7 +207,7 @@ test('agents send uses hc terminal.send, reports parent deliveries, and notifies
     env: { socketPath: '/tmp/hc.sock', terminalId: 't2' },
     onParentReport: () => { reports += 1; },
   });
-  const execute = pi.tools.get('agents')!.execute!;
+  const execute = pi.tools.get('hc_agents')!.execute!;
   const delivered = await execute('tc', { action: 'send', message: 'to parent' }, undefined, undefined, {}) as {
     details: { target: string; sent: boolean; receipt: { messageId: string; core: { turn: number } } };
   };

@@ -1,5 +1,5 @@
 /**
- * Session labels and local transcript reading for `agents action read`. Transcript lines are read
+ * Session labels and local transcript reading for `hc_agents action read`. Transcript lines are read
  * through core `file.read` with offset/limit chunks (no whole-file read); parsing follows the
  * current Pi branch by walking parentId back from the newest entry.
  */

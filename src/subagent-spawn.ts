@@ -239,10 +239,10 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
         if (terminal.state !== 'live') throw new Error(`subagent pane ${paneId} exited before it became ready`);
         if (terminal.labels[SESSION_ID_LABEL_KEY] && (terminal.status === 'idle' || terminal.status === 'done')) return terminal;
         if (terminal.status === 'blocked') {
-          throw new Error(`subagent pane ${paneId} is blocked on a dialog before it became ready; read its screen with agents action read`);
+          throw new Error(`subagent pane ${paneId} is blocked on a dialog before it became ready; read its screen with hc_agents action read`);
         }
         if (terminal.status === 'error') {
-          throw new Error(`subagent pane ${paneId} reported an error before it became ready; read its screen with agents action read`);
+          throw new Error(`subagent pane ${paneId} reported an error before it became ready; read its screen with hc_agents action read`);
         }
         const left = startedAt + readyTimeoutMs - Date.now();
         if (left <= 0) {

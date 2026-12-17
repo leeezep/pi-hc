@@ -18,10 +18,12 @@ test('resolveLocale defaults to Chinese and only switches to English when asked'
 test('noHerdrWarning defaults to Chinese and switches to English with the locale', () => {
   assert.match(noHerdrWarning('zh'), /未检测到 Herdr\/hc 环境/);
   assert.match(noHerdrWarning('zh'), /hc_agent/);
-  assert.doesNotMatch(noHerdrWarning('zh'), /agents、terminal/);
+  assert.match(noHerdrWarning('zh'), /hc_agents/);
+  assert.doesNotMatch(noHerdrWarning('zh'), /、terminal/);
   assert.match(noHerdrWarning('en'), /Herdr\/hc environment not detected/);
   assert.match(noHerdrWarning('en'), /hc_agent/);
-  assert.doesNotMatch(noHerdrWarning('en'), /agents, terminal/);
+  assert.match(noHerdrWarning('en'), /hc_agents/);
+  assert.doesNotMatch(noHerdrWarning('en'), /, terminal/);
 });
 
 test('describeToolActivity translates tool calls into compact zh/en phrases', () => {
@@ -34,10 +36,10 @@ test('describeToolActivity translates tool calls into compact zh/en phrases', ()
   assert.equal(describeToolActivity('ls', { path: '/repo/src' }, 'zh'), '正在列出 src');
   assert.equal(describeToolActivity('ask_user_question', {}, 'zh'), '正在等待用户回答');
   assert.equal(describeToolActivity('codemode', {}, 'zh'), '正在执行代码');
-  assert.equal(describeToolActivity('agents', { action: 'list' }, 'zh'), '正在查看子代理');
-  assert.equal(describeToolActivity('agents', { action: 'send' }, 'zh'), '正在向子代理发送消息');
-  assert.equal(describeToolActivity('agents', { action: 'read' }, 'zh'), '正在读取子代理记录');
-  assert.equal(describeToolActivity('agents', { action: 'renew' }, 'zh'), '正在管理子代理');
+  assert.equal(describeToolActivity('hc_agents', { action: 'list' }, 'zh'), '正在查看子代理');
+  assert.equal(describeToolActivity('hc_agents', { action: 'send' }, 'zh'), '正在向子代理发送消息');
+  assert.equal(describeToolActivity('hc_agents', { action: 'read' }, 'zh'), '正在读取子代理记录');
+  assert.equal(describeToolActivity('hc_agents', { action: 'renew' }, 'zh'), '正在管理子代理');
   assert.equal(describeToolActivity('mystery', {}, 'zh'), '正在使用 mystery');
   assert.equal(describeToolActivity('read', { path: 'C:\\repo\\package.json' }, 'en'), 'reading package.json');
   assert.equal(describeToolActivity('edit', { path: '/repo/README.md' }, 'en'), 'editing README.md');

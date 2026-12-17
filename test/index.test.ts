@@ -46,14 +46,14 @@ test('index master and depth-1 workers register hc_agent; depth-2 leaves are rea
   };
   const master = fakePi();
   await index(master as never);
-  assert.deepEqual([...master.tools.keys()].sort(), ['agents', 'ask_user_question', 'hc_agent']);
+  assert.deepEqual([...master.tools.keys()].sort(), ['ask_user_question', 'hc_agent', 'hc_agents']);
   await fire(master, 'session_start', { reason: 'startup' }, ctx);
   await fire(master, 'session_shutdown');
 
   env.set('PI_HC_SUBAGENT', '1');
   const worker = fakePi();
   await index(worker as never);
-  assert.deepEqual([...worker.tools.keys()].sort(), ['agents', 'ask_user_question', 'hc_agent']);
+  assert.deepEqual([...worker.tools.keys()].sort(), ['ask_user_question', 'hc_agent', 'hc_agents']);
   await fire(worker, 'session_start', { reason: 'startup' }, ctx);
   await fire(worker, 'before_agent_start', {
     systemPromptOptions: { sections: {} },
@@ -63,7 +63,7 @@ test('index master and depth-1 workers register hc_agent; depth-2 leaves are rea
   env.set('PI_HC_MAX_DEPTH', '2');
   const leaf = fakePi();
   await index(leaf as never);
-  assert.deepEqual([...leaf.tools.keys()].sort(), ['agents']);
+  assert.deepEqual([...leaf.tools.keys()].sort(), ['hc_agents']);
 }));
 
 test('session id is never substituted for a JSONL session file', withCleanup(async (cleanup) => {

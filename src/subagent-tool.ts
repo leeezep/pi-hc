@@ -1,7 +1,7 @@
 /**
  * Lightweight `hc_agent` tool (works with Herdr): spawn a Pi worker in a herdr-core child terminal, resume a collected
  * task from the history ledger, or list live direct children. Prompts and reports use hc PTY
- * messaging (`terminal.send` / `agents`), and workers are shown by Herdr status + the TUI widget.
+ * messaging (`terminal.send` / `hc_agents`), and workers are shown by Herdr status + the TUI widget.
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { randomUUID } from 'node:crypto';
@@ -75,8 +75,8 @@ type ToolParams = Record<string, unknown> | undefined;
 
 const SUBAGENT_DESCRIPTION =
   'hc_agent (works with Herdr): delegate a self-contained task to a Pi worker in a herdr-core child terminal (separate context; a human can watch or talk to it in the Herdr app). '
-  + 'Actions: spawn | resume | fork | list | help. Optional model selects the worker model; append a :level suffix (off/minimal/low/medium/high/xhigh/max, e.g. provider/model:high or :high) to override the profile thinking default. Choose the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Optional contextWindow overrides the selected model\'s context window (tokens) for the child and its compaction/usage stats. The initial prompt and all replies go through hc PTY send; the worker reports back with agents action send. '
-  + 'Use agents action read/list/stop/rm/renew to supervise children. Workers can coordinate with sibling workers via agents action list + agents action send, but siblings cannot read each other\'s transcripts with agents action read. You (the master) decide whether the task needs a sibling\'s direct children; if so, state the route in the worker prompt because those workers are outside the child\'s family view. '
+  + 'Actions: spawn | resume | fork | list | help. Optional model selects the worker model; append a :level suffix (off/minimal/low/medium/high/xhigh/max, e.g. provider/model:high or :high) to override the profile thinking default. Choose the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Optional contextWindow overrides the selected model\'s context window (tokens) for the child and its compaction/usage stats. The initial prompt and all replies go through hc PTY send; the worker reports back with hc_agents action send. '
+  + 'Use hc_agents action read/list/stop/rm/renew to supervise children. Workers can coordinate with sibling workers via hc_agents action list + hc_agents action send, but siblings cannot read each other\'s transcripts with hc_agents action read. You (the master) decide whether the task needs a sibling\'s direct children; if so, state the route in the worker prompt because those workers are outside the child\'s family view. '
   + 'Active-subagent capacity is a soft advisory (default 8 live descendants in the top-level root tree; the root does not consume a slot). Exceeding it never blocks spawn/resume/fork: the tool returns a warning so the agent can inform the user and decide whether to continue; an explicit user request at the root to create more workers must still be honored.';
 const SUBAGENT_MANUAL = [
   'hc_agent manual',
@@ -85,15 +85,15 @@ const SUBAGENT_MANUAL = [
   '',
   'spawn — starts a Pi worker in a child terminal (parent = this terminal). `prompt` is the complete task; `description` labels the terminal (pihc.task) and the TUI widget. Optional `agent` selects a Markdown profile from ~/.pi/agent/agents or .pi/agents (fields: name, description, models, thinking, thinkingLevels, tools, skills, allowedAgents, maxDepth, systemPrompt, debug). Optional `cwd` targets an existing directory; default is this session cwd. `tab` places the child in a named app tab (`main` = your tab); omit it to keep it as a sub-agent row under your agent. Optional `model` selects the worker model; append `:off`…`:max` (`provider/model:high` or `:high`) to override the profile `thinking` default for this call. Choose the profile/model/level by task shape: low for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Without a suffix, the profile `thinking` default applies, else your current model/thinking. `pi-hc.maxThinking` in Pi settings caps the effective thinking level and rejects launches above it. Optional `contextWindow` (positive integer tokens) overrides the child model\'s context window for compaction and usage stats. Model, thinking and contextWindow are persisted in history and restored on resume.',
   '',
-  'The tool returns once the prompt has been typed into the child through hc terminal.send. The worker receives it as a <hc from="..."> message. Instruct it (or let the delegation section tell it) to send its final report with agents action send; its health notices and core blocked/error/exit notes also arrive in your terminal input. Read a child with agents action read; send follow-ups with agents action send; interrupt/kill/remove with agents action stop/rm; restart it with agents action renew.',
+  'The tool returns once the prompt has been typed into the child through hc terminal.send. The worker receives it as a <hc from="..."> message. Instruct it (or let the delegation section tell it) to send its final report with hc_agents action send; its health notices and core blocked/error/exit notes also arrive in your terminal input. Read a child with hc_agents action read; send follow-ups with hc_agents action send; interrupt/kill/remove with hc_agents action stop/rm; restart it with hc_agents action renew.',
   '',
-  'Worker coordination — workers see siblings with agents action list and can message them with agents action send; agents action read cannot read a sibling transcript (only direct children and peers). A sibling\'s direct children are outside a worker\'s family view: decide from the user task whether that coordination is needed, and if so state the route in the worker prompt.',
+  'Worker coordination — workers see siblings with hc_agents action list and can message them with hc_agents action send; hc_agents action read cannot read a sibling transcript (only direct children and peers). A sibling\'s direct children are outside a worker\'s family view: decide from the user task whether that coordination is needed, and if so state the route in the worker prompt.',
   '',
   'Capacity — pi-hc.maxActiveSubagents (default 8, PI_HC_MAX_ACTIVE_SUBAGENTS override) is a soft advisory shared by all agents in the top-level root tree; the root is not counted. At or above the soft limit, spawn/resume/fork still succeed and include a capacity warning. Tell the user and decide whether further delegation is appropriate; do not refuse an explicit root user request to create more agents.',
   '',
   'resume — `taskId`: revive a collected task from the history ledger in a new child terminal (pi --session); profile tools/context flags are restored from the launch identity. Refuses if the master session itself or if the profile definition changed after spawn.',
   '',
-  'list — live direct children with address, status, task and session file. Use `agents action list` for the full local family (parent, siblings, peers).',
+  'list — live direct children with address, status, task and session file. Use `hc_agents action list` for the full local family (parent, siblings, peers).',
   '',
   'History rows live under ~/.pi/agent/pi-hc/history/<cwd>/history.jsonl.',
 ].join('\n');
@@ -443,7 +443,7 @@ export function registerSubagentTool(
       }));
       const lines = [
         `started hc_agent worker ${subRef({ paneId, slug })} (task ${taskId})`,
-        `prompt sent through hc terminal.send; receipt ${receipt.messageId} (${receipt.state}); the worker reports back with agents action send`,
+        `prompt sent through hc terminal.send; receipt ${receipt.messageId} (${receipt.state}); the worker reports back with hc_agents action send`,
         ...(profile ? [`Agent: ${profile.name}${profile.description ? ` — ${profile.description}` : ''}`] : []),
         ...(model || thinking ? [`model ${model ?? 'default'} · thinking ${thinking ?? 'default'}`] : []),
         ...(contextWindow !== null ? [`contextWindow ${contextWindow} tokens (override)`] : []),
@@ -704,8 +704,8 @@ export function registerSubagentTool(
     promptSnippet: 'hc_agent (Herdr): spawn a Pi worker in a herdr-core terminal, resume it, or list live children',
     promptGuidelines: [
       'Use hc_agent (the pi-hc tool that works with Herdr) spawn for self-contained work whose result matters or can run in parallel; the worker does not see this conversation, so put paths, acceptance criteria, test commands and the desired report shape into prompt.',
-      'The worker receives your prompt through hc terminal.send and reports back with agents action send; inspect stalled children with agents action read and manage them with agents send/stop/rm/renew.',
-      'Workers can discover and message sibling workers with agents action list + agents action send (siblings cannot read each other\'s transcripts with agents action read). Decide from the user task whether a worker should involve a sibling\'s direct children; if needed, state the coordination route in the worker prompt because they are outside its family view.',
+      'The worker receives your prompt through hc terminal.send and reports back with hc_agents action send; inspect stalled children with hc_agents action read and manage them with hc_agents send/stop/rm/renew.',
+      'Workers can discover and message sibling workers with hc_agents action list + hc_agents action send (siblings cannot read each other\'s transcripts with hc_agents action read). Decide from the user task whether a worker should involve a sibling\'s direct children; if needed, state the coordination route in the worker prompt because they are outside its family view.',
       'Pass description, prompt, cwd, tab, agent, model and contextWindow as top-level arguments, not inside a parameters object.',
       'Pick the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong profiles/models for ambiguous design, product or planning work.',
       'Override thinking for one spawn with a model :level suffix (e.g. "provider/model:high" or ":high"); it wins over the profile thinking default. pi-hc.maxThinking caps the effective level before launch.',

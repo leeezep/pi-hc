@@ -45,8 +45,8 @@ test('buildDelegationSection: identity, self pane, and the delivery contract are
   assert.match(text, /master pane wD:p1 \(session a1b2c3d4\)/);
   assert.match(text, /Task: refactor auth flow\. You are pane wD:p2/);
   assert.match(text, /You are pane wD:p2/);
-  assert.match(text, /agents action send/);
-  assert.match(text, /agents action list/);
+  assert.match(text, /hc_agents action send/);
+  assert.match(text, /hc_agents action list/);
   assert.match(text, /sibling workers/i);
   assert.match(text, /siblings cannot read each other/i);
   assert.match(text, /master agent decides from the user task/i);

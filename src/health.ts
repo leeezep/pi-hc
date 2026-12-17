@@ -101,14 +101,14 @@ export function registerHealth(pi: Pick<ExtensionAPI, 'on'>, deps: HealthDeps): 
     } else if (missingReport && !silentNoticeSent) {
       silentNoticeSent = true;
       await report(
-        '[silent_done] finished its run without reporting to its parent with agents action send. Read its transcript with agents action read. No further silent_done notice is sent until it reports to its parent.',
+        '[silent_done] finished its run without reporting to its parent with hc_agents action send. Read its transcript with hc_agents action read. No further silent_done notice is sent until it reports to its parent.',
         'completed',
       );
     }
   });
   pi.on('ui_prompt_start', (event) => {
     const title = event.title ? `: ${event.title.slice(0, MAX_DIALOG_TITLE_LENGTH)}` : '';
-    void report(`is blocked on a ${event.kind} dialog${title}. Read its screen with agents action read.`, 'blocked');
+    void report(`is blocked on a ${event.kind} dialog${title}. Read its screen with hc_agents action read.`, 'blocked');
   });
 
   return {
