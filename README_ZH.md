@@ -36,7 +36,7 @@
 
   超过上限的请求会在启动子终端前失败，`resume` 也会检查。launch identity 会持久化，`hc_agent` 的 resume 可恢复 profile flag；外部 `pi --agent` 的 delegation scope 事件只会进一步收窄权限。
 - **自动通知**：子会话出错、阻塞在对话框、或结束时没有汇报，会通过 hc send 向同为 pi-hc agent 的父终端发送通知（`[silent_done]` 仅发一次，直到真正汇报）。
-- **TUI widget**：在编辑器下方（`belowEditor`）显示当前存活的直系 subagent。每个 child 两行：第一行是 `<地址>(<耗时>) [<状态>] <任务> · <当前行为>`，第二行是对话轮数以及主 footer 同格式的 token/缓存/上下文统计，例如 `t2(4m37s) [done] check package metadata` / `3 turns · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`。worker 会在关键节点把当前行为写入 `pihc.activity` 标签（思考、读取/编辑文件、运行命令、等待回答等）；默认中文，设置 `PI_HC_LANG=en` 可切换为英文。任务上报 `done`、`idle` 或 `error` 后，已运行时长冻结。创建 subagent 时会按任务描述生成一个可读的 core 终端名（ASCII slug，存活终端间唯一）。统计通过 core `file.read` 的 `offset`/`limit` 分块增量读取子会话 JSONL；完整状态仍由 Herdr app 根据 Pi 原生 OSC 7501 显示。
+- **TUI widget**：在编辑器下方（`belowEditor`）显示当前存活的直系 subagent。每个 child 两行：第一行是 `<地址>(<耗时>) [<状态>] <任务> · <当前行为>`，第二行是对话轮数、工具调用步数以及主 footer 同格式的 token/缓存/上下文统计，例如 `t2(4m37s) [done] check package metadata` / `3 turns · 12 steps · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`。worker 会在关键节点把当前行为写入 `pihc.activity` 标签（思考、读取/编辑文件、运行命令、等待回答等）；默认中文，设置 `PI_HC_LANG=en` 可切换为英文。任务上报 `done`、`idle` 或 `error` 后，已运行时长冻结。创建 subagent 时会按任务描述生成一个可读的 core 终端名（ASCII slug，存活终端间唯一）。统计通过 core `file.read` 的 `offset`/`limit` 分块增量读取子会话 JSONL；完整状态仍由 Herdr app 根据 Pi 原生 OSC 7501 显示。
 - **其他工具**：`terminal`（core 终端中的持久 shell）和 `ask_user_question`（由 Pi 原生 blocked 上报展示对话框）。
 
 ## 安装

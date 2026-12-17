@@ -1,7 +1,7 @@
 /**
- * Session-derived metrics for the TUI agent widget: elapsed time, conversation turns,
- * cumulative token totals, latest cache-hit rate, context usage and model — formatted like Pi's
- * main footer. Session JSONL is scanned incrementally through core `file.read` offset/limit chunks
+ * Session-derived metrics for the TUI agent widget: elapsed time, conversation turns, tool-call
+ * steps, cumulative token totals, latest cache-hit rate, context usage and model — formatted like
+ * Pi's main footer. Session JSONL is scanned incrementally through core `file.read` offset/limit chunks
  * (never a whole-file request), following the latest branch by walking parentId from the newest
  * entry while totals still include every billed entry (matching Pi's session stats).
  */
@@ -17,6 +17,7 @@ export interface AgentTokenUsage {
 export interface AgentMetrics {
   createdAtMs: number | null;
   turns: number;
+  steps: number;
   model: string | null;
   contextWindow: number | null;
   contextTokens: number | null;
@@ -70,6 +71,7 @@ interface SessionState {
   leafId: string | null;
   usage: AgentTokenUsage;
   turns: number;
+  steps: number;
   cacheHitRate: number | null;
 }
 
@@ -151,6 +153,17 @@ function contentChars(content: unknown): number {
 }
 
 /** Mirrors Pi's chars/4 context estimate for trailing messages and pre-usage sessions. */
+function countToolCalls(message: Record<string, unknown> | null): number {
+  const content = message?.content;
+  if (!Array.isArray(content)) return 0;
+  let count = 0;
+  for (const raw of content) {
+    const block = asRecord(raw);
+    if (block?.type === 'toolCall') count += 1;
+  }
+  return count;
+}
+
 function estimateEntryTokens(raw: RawEntry): number {
   if (raw.type === 'message') {
     const message = asRecord(raw.message);
@@ -185,6 +198,7 @@ function createState(): SessionState {
     leafId: null,
     usage: { ...EMPTY_USAGE },
     turns: 0,
+    steps: 0,
     cacheHitRate: null,
   };
 }
@@ -196,6 +210,7 @@ function resetState(state: SessionState): void {
   state.leafId = null;
   state.usage = { ...EMPTY_USAGE };
   state.turns = 0;
+  state.steps = 0;
   state.cacheHitRate = null;
 }
 
@@ -212,6 +227,7 @@ function applyEntry(state: SessionState, raw: RawEntry): void {
   if (type === 'message') {
     if (role === 'user') state.turns += 1;
     if (role === 'assistant') {
+      state.steps += countToolCalls(message);
       const usage = messageUsage ?? entryUsage;
       if (usage) {
         addUsage(state.usage, usage);
@@ -341,6 +357,7 @@ function computeMetrics(
   return {
     createdAtMs: target.createdMs ?? state.headerCreatedMs,
     turns: state.turns,
+    steps: state.steps,
     model: modelId,
     contextWindow,
     contextTokens,
@@ -431,6 +448,7 @@ export function baseAgentMetrics(target: MetricsTarget): AgentMetrics {
   return {
     createdAtMs: target.createdMs,
     turns: target.turn,
+    steps: 0,
     model: null,
     contextWindow: typeof overrideWindow === 'number' && Number.isFinite(overrideWindow) && overrideWindow > 0 ? overrideWindow : null,
     contextTokens: null,

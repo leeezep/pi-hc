@@ -31,7 +31,7 @@ pi -e /path/to/pi-hc/src/index.ts
    - `terminal`：core 终端里的持久 shell（`open` / `send` / `wait` / `read` / `signal` / `close` / `list`）。
    - `ask_user_question`：交互式提问，阻塞时由 Pi 原生 OSC 7501 标记 blocked。
 3. 子 agent 用 `pihc.agent=1`、`pihc.task` 标记；root Pi 带 `pihc.peer=1`。不指定 `tab` 时 Herdr app 将其列为父 agent 下的 sub-agent；指定 `tab` 才放入对应 tab。
-4. Pi TUI 编辑器下方有一个轻量 widget，列出当前存活的直系 subagent：第一行 `<地址>(<耗时>) [<状态>] <任务> · <当前行为>`；第二行显示对话轮数（用户消息轮次）以及主 footer 同格式的 token/缓存/上下文统计，例如 `t2(4m37s) [done] check package metadata` / `3 turns · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`。worker 在关键节点通过 `pihc.activity` 标签发布当前行为，默认中文，`PI_HC_LANG=en` 可切换英文；任务完成后已运行时长冻结。上下文窗口覆盖通过 `pihc.context-window` 标签影响 widget 统计，统计中的 `(auto)` 对应 Pi 自动压缩指示器。Herdr app 侧边栏展示完整状态。
+4. Pi TUI 编辑器下方有一个轻量 widget，列出当前存活的直系 subagent：第一行 `<地址>(<耗时>) [<状态>] <任务> · <当前行为>`；第二行显示对话轮数（用户消息轮次）、工具调用步数以及主 footer 同格式的 token/缓存/上下文统计，例如 `t2(4m37s) [done] check package metadata` / `3 turns · 12 steps · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`。worker 在关键节点通过 `pihc.activity` 标签发布当前行为，默认中文，`PI_HC_LANG=en` 可切换英文；任务完成后已运行时长冻结。上下文窗口覆盖通过 `pihc.context-window` 标签影响 widget 统计，统计中的 `(auto)` 对应 Pi 自动压缩指示器。Herdr app 侧边栏展示完整状态。
 5. 子会话出错、阻塞或结束时未汇报，会向同为 pi-hc agent 的父终端发送自动通知；不会向普通 shell 父终端注入消息。
 6. core 或 app 重启后不恢复子终端；父会话用 `/resume` 恢复，历史记录里的任务可用 `hc_agent(action: "resume", taskId)` 新开子终端。
 

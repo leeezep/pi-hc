@@ -40,6 +40,7 @@ const child = (over: Partial<LiveChild> = {}): LiveChild => ({
 const metrics = (over: Partial<AgentMetrics> = {}): AgentMetrics => ({
   createdAtMs: created,
   turns: 0,
+  steps: 0,
   model: null,
   contextWindow: null,
   contextTokens: null,
@@ -53,11 +54,15 @@ test('formatAgentWidgetLines: two-line status/metrics rows, model suffix, max li
   assert.equal(formatAgentWidgetLines([]), undefined);
   assert.deepEqual(formatAgentWidgetLines([child()], undefined, now), [
     't2(1m05s) [working] fix bug',
-    '  0 turns',
+    '  0 turns · 0 steps',
   ]);
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: null, task: null, name: 'worker-1', createdMs: null, turn: 3 })], undefined, now),
-    ['t2 [unknown] worker-1', '  3 turns'],
+    ['t2 [unknown] worker-1', '  3 turns · 0 steps'],
+  );
+  assert.deepEqual(
+    formatAgentWidgetLines([child()], new Map<string, AgentMetrics>([['t2', metrics({ steps: 1 })]]), now),
+    ['t2(1m05s) [working] fix bug', '  0 turns · 1 step'],
   );
 
   const full = new Map<string, AgentMetrics>([[
@@ -65,6 +70,7 @@ test('formatAgentWidgetLines: two-line status/metrics rows, model suffix, max li
     metrics({
       createdAtMs: created + 55_000,
       turns: 7,
+      steps: 12,
       model: 'auto/deepseek-v4.1-flash',
       contextWindow: 384_000,
       contextTokens: 329_088,
@@ -77,14 +83,14 @@ test('formatAgentWidgetLines: two-line status/metrics rows, model suffix, max li
     formatAgentWidgetLines([child({ createdMs: created + 55_000, activity: '正在读取 package.json' })], full, created + 175_000),
     [
       't2(2m00s) [working] fix bug · 正在读取 package.json',
-      '  7 turns · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
+      '  7 turns · 12 steps · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
     ],
   );
 
   // Completion freezes elapsed at the status change instead of counting idle time.
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: 'done', statusMs: created + 120_000 })], undefined, created + 600_000),
-    ['t2(2m00s) [done] fix bug', '  0 turns'],
+    ['t2(2m00s) [done] fix bug', '  0 turns · 0 steps'],
   );
   assert.deepEqual(
     formatAgentWidgetLines(
@@ -92,7 +98,7 @@ test('formatAgentWidgetLines: two-line status/metrics rows, model suffix, max li
       undefined,
       created + 600_000,
     ),
-    ['t2(30s) [done] fix bug', '  0 turns'],
+    ['t2(30s) [done] fix bug', '  0 turns · 0 steps'],
   );
 
   const many = Array.from({ length: 7 }, (_, index) => child({ address: `t${index + 2}` }));
@@ -204,7 +210,7 @@ test('registerAgentsWidget renders session metrics belowEditor, hides when no ch
   assert.equal(widgets.at(-1)?.placement, 'belowEditor');
   assert.deepEqual(widgets.at(-1)?.content, [
     't2(1m05s) [working] task one · 正在读取 package.json',
-    '  1 turn · ↑1.0k ↓100 R99k CH99.0% 39.1%/256k (auto)',
+    '  1 turn · 0 steps · ↑1.0k ↓100 R99k CH99.0% 39.1%/256k (auto)',
   ]);
   assert.ok(fileReadCalls.every((call) => call.offset !== undefined && call.limit !== undefined));
   assert.ok(fileReadCalls.every((call) => call.limit !== undefined && call.limit <= 401));
@@ -222,7 +228,7 @@ test('registerAgentsWidget renders session metrics belowEditor, hides when no ch
   await runtime.refresh();
   assert.deepEqual(widgets.at(-1)?.content, [
     't3(5s) [idle]',
-    '  0 turns',
+    '  0 turns · 0 steps',
   ]);
 
   await fire(pi, 'session_shutdown');

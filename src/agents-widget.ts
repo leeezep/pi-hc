@@ -1,6 +1,6 @@
 /**
  * Minimal Pi TUI widget listing live direct subagents below the editor, with each child's
- * elapsed time, task/activity, turns and footer-style token/cache/context stats. Herdr itself
+ * elapsed time, task/activity, turns, tool-call steps and footer-style token/cache/context stats. Herdr itself
  * shows the full app sidebar from hc status; this widget only mirrors the current session's
  * direct children. Elapsed freezes once a child reports a completion state.
  */
@@ -84,7 +84,10 @@ export function formatAgentWidgetLines(
     const activityPart = activity ? `${detail ? ' · ' : ' '}${activity}` : '';
     lines.push(`${child.address}${timing} [${status}]${detail ? ` ${detail}` : ''}${activityPart}`);
 
-    const parts: string[] = [`${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`];
+    const parts: string[] = [
+      `${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`,
+      `${metrics.steps} ${metrics.steps === 1 ? 'step' : 'steps'}`,
+    ];
     const stats = formatAgentTokenStats(metrics);
     if (stats) parts.push(stats);
     lines.push(`  ${parts.join(' · ')}`);

@@ -50,6 +50,7 @@ const assistantEntry = (id: string, parentId: string | null, over: {
   provider?: string;
   stopReason?: string;
   type?: 'message' | 'custom';
+  toolCalls?: number;
 } = {}) => ({
   type: over.type ?? 'message',
   id,
@@ -67,7 +68,9 @@ const assistantEntry = (id: string, parentId: string | null, over: {
       cacheWrite: over.cacheWrite ?? 0,
       totalTokens: (over.input ?? 0) + (over.output ?? 0) + (over.cacheRead ?? 0) + (over.cacheWrite ?? 0),
     },
-    content: 'done',
+    content: over.toolCalls === undefined
+      ? 'done'
+      : Array.from({ length: over.toolCalls }, (_, index) => ({ type: 'toolCall', id: `tc${index}`, name: 'read' })),
   },
 });
 
@@ -90,6 +93,7 @@ test('formatTokens and footer-style token stats match Pi main footer shapes', ()
   const stats = formatAgentTokenStats({
     createdAtMs: 0,
     turns: 3,
+    steps: 12,
     model: 'auto/deepseek-v4.1-flash',
     contextWindow: 384_000,
     contextTokens: 329_088,
@@ -102,6 +106,7 @@ test('formatTokens and footer-style token stats match Pi main footer shapes', ()
     formatAgentTokenStats({
       createdAtMs: 0,
       turns: 0,
+      steps: 0,
       model: null,
       contextWindow: 384_000,
       contextTokens: null,
@@ -115,6 +120,7 @@ test('formatTokens and footer-style token stats match Pi main footer shapes', ()
     formatAgentTokenStats({
       createdAtMs: 0,
       turns: 0,
+      steps: 0,
       model: null,
       contextWindow: null,
       contextTokens: null,
@@ -139,10 +145,10 @@ test('SessionMetricsReader reads incrementally via chunked file.read, follows th
     entryLine(header()),
     entryLine({ type: 'model_change', id: 'm1', parentId: null, provider: 'magpie', modelId: 'auto/deepseek-v4.1-flash' }),
     entryLine(userEntry('u1', 'm1')),
-    entryLine(assistantEntry('a1', 'u1', { input: 1_000, output: 200, cacheRead: 9_000 })),
+    entryLine(assistantEntry('a1', 'u1', { input: 1_000, output: 200, cacheRead: 9_000, toolCalls: 2 })),
     entryLine({ type: 'message', id: 'tr1', parentId: 'a1', message: { role: 'toolResult', content: 'ok' } }),
     entryLine(userEntry('u2', 'tr1')),
-    entryLine(assistantEntry('a2', 'u2', { input: 500, output: 77, cacheRead: 197_000 })),
+    entryLine(assistantEntry('a2', 'u2', { input: 500, output: 77, cacheRead: 197_000, toolCalls: 1 })),
   ];
   const { client, calls } = fakeLines(lines, 2);
   const reader = new SessionMetricsReader(client, {
@@ -159,6 +165,7 @@ test('SessionMetricsReader reads incrementally via chunked file.read, follows th
   const first = await reader.read(target);
   assert.equal(first.createdAtMs, target.createdMs);
   assert.equal(first.turns, 2, 'turns count user prompts, not assistant/tool-call messages');
+  assert.equal(first.steps, 3, 'steps count assistant toolCall blocks');
   assert.equal(first.model, 'auto/deepseek-v4.1-flash');
   assert.equal(first.contextWindow, 384_000);
   assert.deepEqual(first.usage, { input: 1_500, output: 277, cacheRead: 206_000, cacheWrite: 0 });
@@ -171,10 +178,11 @@ test('SessionMetricsReader reads incrementally via chunked file.read, follows th
 
   // Append two entries; the next read must only scan from the previous boundary, not whole-file.
   lines.push(entryLine(userEntry('u3', 'a2')));
-  lines.push(entryLine(assistantEntry('a3', 'u3', { input: 100, output: 10, cacheRead: 3_000 })));
+  lines.push(entryLine(assistantEntry('a3', 'u3', { input: 100, output: 10, cacheRead: 3_000, toolCalls: 3 })));
   const before = calls.length;
   const second = await reader.read(target);
   assert.equal(second.turns, 3);
+  assert.equal(second.steps, 6);
   assert.deepEqual(second.usage, { input: 1_600, output: 287, cacheRead: 209_000, cacheWrite: 0 });
   assert.equal(second.cacheHitRate, (3_000 / 3_100) * 100);
   assert.equal(second.contextTokens, 3_110);
@@ -188,6 +196,7 @@ test('SessionMetricsReader reads incrementally via chunked file.read, follows th
   const idle = await reader.read(target);
   assert.deepEqual(idle.usage, second.usage);
   assert.equal(idle.turns, 3);
+  assert.equal(idle.steps, 6);
   assert.equal(calls.length - beforeIdle, 1);
   assert.equal(calls.at(-1)?.offset, lines.length, 'probe the last scanned line to confirm EOF');
 });
