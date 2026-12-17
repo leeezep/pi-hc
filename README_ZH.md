@@ -1,6 +1,6 @@
 # pi-hc · 轻量 Pi × herdr-core 本地集成
 
-**pi-hc** 是一个轻量的 [Pi](https://pi.dev/) 扩展，把 Pi 会话接到本机 [herdr-core](https://herdr.dev/)（`hc`）终端和同 core 的其他 Pi agent。**Herdr app** 负责展示终端和状态（可选），不需要任何 app 侧 mod。
+**pi-hc** 是一个轻量的 [Pi](https://pi.dev/) 扩展，把 Pi 会话接到本机 [herdr-core](https://herdr.dev/)（`hc`）终端和同 core 的其他 Pi agent。**Herdr app** 负责展示终端和状态（可选），不需要任何 app 侧 mod。若启动时未检测到 Herdr/hc 环境（缺少 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET`），pi-hc 会给出 warning 并跳过注册 `hc_agent`、`agents`、`terminal` 工具与 widget。
 
 ## 功能
 
@@ -10,8 +10,31 @@
   - `read` 用 core `file.read` 的 `offset`/`limit` 分块读取 transcript，失败回退屏幕。
   - `renew` 在空闲直系子终端里输入 `/new`，等新 session 就绪后通过 hc send 发下一个任务。
   - `stop` 中断/结束；`rm` kill 后删除子终端。
-- **`subagent` 工具**：`spawn`、`resume`、`list`、`help`。在 herdr-core 子终端里启动隔离 Pi 会话，使用独立 `--session-dir`，等 session 就绪后通过 hc `terminal.send` 发送初始 prompt。worker 用 `agents action send` 回传给父，父可用 `agents action read` 查看。
-- **Agent profiles**：`~/.pi/agent/agents` / `.pi/agents` 中的 Markdown profile，控制子会话的 prompt、skills、tools、模型、thinking、允许的 agent 和深度。launch identity 会持久化，`subagent resume` 可恢复 profile flag；外部 `pi --agent` 的 delegation scope 事件只会进一步收窄权限。
+- **`hc_agent` 工具（配合 Herdr）**：`spawn`、`resume`、`list`、`help`。在 herdr-core 子终端里启动隔离 Pi 会话（Herdr app 会将其列在当前 agent 下或指定 tab 中），使用独立 `--session-dir`，等 session 就绪后通过 hc `terminal.send` 发送初始 prompt。可选 `model` 选择子会话模型；在末尾追加 `:level` 后缀（`off`…`max`，例如 `provider/model:high` 或 `:high`）可在本次调用中覆盖 profile 的 `thinking` 默认值。按任务形态选择 profile/model/等级：侦察、查找和机械工作用 low；常规实现和聚焦评审用 medium/high；目标明确的复杂任务用 high/xhigh/max；模糊的设计、产品或规划工作选更擅长理解意图的模型。没有后缀时使用 profile 的 `thinking` 默认值，否则继承父会话的模型/thinking。Pi 设置中的 `pi-hc.maxThinking` 会限制有效等级，超过上限的请求会在启动前失败。模型、thinking 以及可选 `contextWindow`（正整数 token，覆盖所选模型的上下文窗口，作用于压缩阈值与上下文统计）都会写入历史并在 `resume` 时恢复。worker 用 `agents action send` 回传给父，父可用 `agents action read` 查看。
+- **Agent profiles**：`~/.pi/agent/agents` / `.pi/agents` 中的 Markdown profile，控制子会话的 prompt、skills、tools、模型、thinking、允许的 agent 和深度。最小 frontmatter 示例：
+
+  ```markdown
+  ---
+  name: scout
+  description: 快速代码侦察
+  thinking: low
+  tools: read, grep, find, ls
+  ---
+
+  返回精确文件路径和实现所需的最小上下文。
+  ```
+
+  `thinking` 是 profile 默认等级（`off`…`xhigh`；`max` 可通过 model 后缀使用），`thinkingLevels` 可限制调用方可请求的等级。侦察、查找和机械工作用 `low`，常规实现与评审用 `medium`/`high`，目标明确的复杂任务用 `high`/`xhigh`/`max`，模糊的设计、产品或规划工作选更擅长理解意图的 profile/model（通常 `low`/`medium`）。单次覆盖用 `model` 后缀，例如 `provider/model:high` 或 `:high`。可在 Pi 设置（`~/.pi/agent/settings.json` 或项目 `.pi/settings.json`）中设置硬上限：
+
+  ```json
+  {
+    "pi-hc": {
+      "maxThinking": "xhigh"
+    }
+  }
+  ```
+
+  超过上限的请求会在启动子终端前失败，`resume` 也会检查。launch identity 会持久化，`hc_agent` 的 resume 可恢复 profile flag；外部 `pi --agent` 的 delegation scope 事件只会进一步收窄权限。
 - **自动通知**：子会话出错、阻塞在对话框、或结束时没有汇报，会通过 hc send 向同为 pi-hc agent 的父终端发送通知（`[silent_done]` 仅发一次，直到真正汇报）。
 - **TUI widget**：在编辑器下方（`belowEditor`）显示当前存活的直系 subagent。每个 child 两行：第一行是 `<地址>(<耗时>) [<状态>] <任务> · <当前行为>`，第二行是对话轮数以及主 footer 同格式的 token/缓存/上下文统计，例如 `t2(4m37s) [done] check package metadata` / `3 turns · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`。worker 会在关键节点把当前行为写入 `pihc.activity` 标签（思考、读取/编辑文件、运行命令、等待回答等）；默认中文，设置 `PI_HC_LANG=en` 可切换为英文。任务上报 `done`、`idle` 或 `error` 后，已运行时长冻结。创建 subagent 时会按任务描述生成一个可读的 core 终端名（ASCII slug，存活终端间唯一）。统计通过 core `file.read` 的 `offset`/`limit` 分块增量读取子会话 JSONL；完整状态仍由 Herdr app 根据 Pi 原生 OSC 7501 显示。
 - **其他工具**：`terminal`（core 终端中的持久 shell）和 `ask_user_question`（由 Pi 原生 blocked 上报展示对话框）。
@@ -37,9 +60,9 @@ pi -e /path/to/pi-hc/src/index.ts
 - pi-hc 通过 `HC_TERMINAL_SOCKET` 以 `HC_TERMINAL_ID` 身份连接 core JSON-RPC。
 - 子终端通过 `terminal.run` 创建，`parent` 为发起方 Pi，带 `pihc.agent=1` 和 `pihc.task` label；不写 `herdr.space`/`herdr.tab` 时 Herdr app 将其列为父 agent 下的 sub-agent，指定 `tab` 才放入对应 tab。
 - 状态只来自 Pi 原生 OSC 7501，core 存储、Herdr 展示。
-- transcript label：`pihc.session`（session 文件）、`pihc.session-id`。
+- transcript label：`pihc.session`（session 文件）、`pihc.session-id`；子会话带上下文窗口覆盖时还有 `pihc.context-window`。
 - core 会把子进程的 blocked/error/exit note 注入父 PTY；agent 消息和自动健康通知走 `terminal.send`。
-- 历史记录和 worker marker 位于 `<agentRoot>/pi-hc/`；环境变量覆盖使用 `PI_HC_*` 前缀。`PI_HC_LANG=en` 将 worker 行为文案切换为英文（默认中文）。
+- 历史记录和 worker marker 位于 `<agentRoot>/pi-hc/`；环境变量覆盖使用 `PI_HC_*` 前缀。`PI_HC_LANG=en` 将 worker 行为文案切换为英文（默认中文）。`PI_HC_CONTEXT_WINDOW` 只是通过 `terminal.run` 传给该子进程的环境变量，不会修改 `~/.pi/agent/settings.json`、`models.json` 或你的 shell 环境。widget 统计末尾的 `(auto)` 对应 Pi 的自动压缩指示器。
 
 ## 目录
 

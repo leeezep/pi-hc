@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeToolActivity, registerActivity } from '../src/activity.ts';
 import { ACTIVITY_LABEL_KEY } from '../src/family-core.ts';
-import { resolveLocale } from '../src/i18n.ts';
+import { noHerdrWarning, resolveLocale } from '../src/i18n.ts';
 import { fakeCore, fakePi, fire } from './test-utils.ts';
 
 test('resolveLocale defaults to Chinese and only switches to English when asked', () => {
@@ -13,6 +13,13 @@ test('resolveLocale defaults to Chinese and only switches to English when asked'
   assert.equal(resolveLocale({ PI_HC_LANG: 'zh-CN' } as NodeJS.ProcessEnv), 'zh');
   assert.equal(resolveLocale({ PI_HC_LOCALE: 'en' } as NodeJS.ProcessEnv), 'en');
   assert.equal(resolveLocale({ PI_HC_LANG: 'fr' } as NodeJS.ProcessEnv), 'zh');
+});
+
+test('noHerdrWarning defaults to Chinese and switches to English with the locale', () => {
+  assert.match(noHerdrWarning('zh'), /未检测到 Herdr\/hc 环境/);
+  assert.match(noHerdrWarning('zh'), /hc_agent/);
+  assert.match(noHerdrWarning('en'), /Herdr\/hc environment not detected/);
+  assert.match(noHerdrWarning('en'), /hc_agent/);
 });
 
 test('describeToolActivity translates tool calls into compact zh/en phrases', () => {

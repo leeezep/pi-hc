@@ -22,6 +22,10 @@ import {
   prepareAskArguments,
   runAsk,
 } from './ask-user.ts';
+import {
+  contextWindowFromEnv,
+  registerContextWindowOverride,
+} from './context-window.ts';
 import { createCoreClient } from './core-client.ts';
 import {
   DELEGATION_CUSTOM_TYPE,
@@ -30,8 +34,9 @@ import {
   parseDelegationContext,
   type DelegationContext,
 } from './delegation-core.ts';
-import { agentLabels } from './family-core.ts';
+import { agentLabels, CONTEXT_WINDOW_LABEL_KEY } from './family-core.ts';
 import { registerHealth } from './health.ts';
+import { noHerdrWarning } from './i18n.ts';
 import { registerTerminalTool } from './plugins/terminal.ts';
 import { bareSessionId } from './session-utils.ts';
 import { registerSubagentTool } from './subagent-tool.ts';
@@ -62,7 +67,9 @@ function resolveSessionId(ctx: unknown, sessionFile: string | null): string {
 
 export default async function (pi: ExtensionAPI): Promise<void> {
   const isSubagent = process.env.PI_HC_SUBAGENT === '1';
+  let warnedMissingHerdr = false;
   const agentProfile = installAgentProfile(pi);
+  registerContextWindowOverride(pi);
   const { client, env } = createCoreClient();
 
   let sessionId = resolveSessionId(undefined, process.env.PI_SESSION_FILE ?? process.env.PI_SESSION_ID ?? null);
@@ -95,11 +102,21 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     sessionFile = resolveSessionFile(ctx);
     sessionId = resolveSessionId(ctx, sessionFile);
     if (env) {
+      const contextWindow = contextWindowFromEnv();
       void client.setLabels({
         ...agentLabels(!isSubagent),
+        [CONTEXT_WINDOW_LABEL_KEY]: contextWindow !== null ? String(contextWindow) : null,
         [SESSION_FILE_LABEL_KEY]: sessionFile,
         [SESSION_ID_LABEL_KEY]: sessionId,
       });
+    } else if (!warnedMissingHerdr) {
+      warnedMissingHerdr = true;
+      try {
+        const ui = (ctx as { ui?: { notify?: (message: string, level?: string) => void } } | undefined)?.ui;
+        ui?.notify?.(noHerdrWarning(), 'warning');
+      } catch {
+        /* UI may be unavailable in non-interactive modes. */
+      }
     }
     if (!isSubagent) return;
 
@@ -124,8 +141,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     sessionFile = resolveSessionFile(ctx);
     sessionId = resolveSessionId(ctx, sessionFile);
     if (env) {
+      const contextWindow = contextWindowFromEnv();
       void client.setLabels({
         ...agentLabels(!isSubagent),
+        [CONTEXT_WINDOW_LABEL_KEY]: contextWindow !== null ? String(contextWindow) : null,
         [SESSION_FILE_LABEL_KEY]: sessionFile,
         [SESSION_ID_LABEL_KEY]: sessionId,
       });

@@ -11,6 +11,7 @@ export const PEER_LABEL_KEY = 'pihc.peer';
 export const PEER_LABEL_VALUE = '1';
 export const TASK_LABEL_KEY = 'pihc.task';
 export const ACTIVITY_LABEL_KEY = 'pihc.activity';
+export const CONTEXT_WINDOW_LABEL_KEY = 'pihc.context-window';
 
 /** Labels every pi-hc Pi publishes at session start; only root sessions opt into the peer list. */
 export function agentLabels(isRoot: boolean): Record<string, string> {

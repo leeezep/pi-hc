@@ -14,9 +14,11 @@ import {
   type MetricsTarget,
 } from './agent-metrics.ts';
 import type { CoreClientLike, CoreEnv, TerminalInfo } from './core-client.ts';
+import { parseContextWindow } from './context-window.ts';
 import {
   AGENT_LABEL_KEY,
   AGENT_LABEL_VALUE,
+  CONTEXT_WINDOW_LABEL_KEY,
   summarizeFamilyTerminal,
   type FamilyTerminal,
 } from './family-core.ts';
@@ -35,6 +37,7 @@ export interface LiveChild extends FamilyTerminal {
   statusMs: number | null;
   finishedMs: number | null;
   turn: number;
+  contextWindow: number | null;
   sessionFile: string | null;
   sessionId: string | null;
 }
@@ -54,6 +57,7 @@ function metricsTarget(child: LiveChild): MetricsTarget {
     sessionId: child.sessionId,
     createdMs: child.createdMs,
     turn: child.turn,
+    contextWindow: child.contextWindow,
   };
 }
 
@@ -107,6 +111,7 @@ export async function loadLiveChildren(
       statusMs: terminal.statusMs,
       finishedMs: terminal.finishedMs,
       turn: terminal.turn,
+      contextWindow: parseContextWindow(terminal.labels[CONTEXT_WINDOW_LABEL_KEY]),
       sessionFile: terminal.labels[SESSION_FILE_LABEL_KEY] ?? null,
       sessionId: terminal.labels[SESSION_ID_LABEL_KEY] ?? null,
     }));

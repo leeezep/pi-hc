@@ -89,16 +89,16 @@ export async function readLaunchedAgent(filePath: string, digest: string | undef
   return parseAgentProfile(source, filePath);
 }
 
-/** Choose a profile's effort (pi-hc includes `max`, unlike the package validator). */
-export function selectProfileEffort(profile: AgentProfile | undefined, requested: unknown): ThinkingLevel | null {
+/** Choose a profile's thinking level, including per-call `model:level` overrides (pi-hc includes `max`). */
+export function selectProfileThinking(profile: AgentProfile | undefined, requested: unknown): ThinkingLevel | null {
   const raw = typeof requested === 'string' ? requested.trim() : '';
   if (raw) {
     if (!isThinkingLevel(raw)) {
-      throw new Error(`Invalid effort "${raw}". Supported levels: off, minimal, low, medium, high, xhigh, max.`);
+      throw new Error(`Invalid thinking level "${raw}". Supported levels: off, minimal, low, medium, high, xhigh, max.`);
     }
     const allowed = profile?.thinkingLevels;
     if (allowed?.length && !(allowed as readonly string[]).includes(raw)) {
-      throw new Error(`Effort "${raw}" is not allowed for agent "${profile!.name}". Allowed levels: ${allowed.join(', ')}.`);
+      throw new Error(`Thinking level "${raw}" is not allowed for agent "${profile!.name}". Allowed levels: ${allowed.join(', ')}.`);
     }
     return raw;
   }

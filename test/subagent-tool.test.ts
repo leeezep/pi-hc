@@ -17,7 +17,7 @@ import { TempHome, fakeCore, fakePi, fakeWatch, terminalInfo, type FakePi } from
 
 interface ToolResult { content: Array<{ text: string }>; details: Record<string, unknown> }
 const execute = (pi: FakePi, params: Record<string, unknown>, ctx: unknown = { cwd: '/repo' }) =>
-  pi.tools.get('subagent')!.execute!('tc', params, undefined, undefined, ctx) as Promise<ToolResult>;
+  pi.tools.get('hc_agent')!.execute!('tc', params, undefined, undefined, ctx) as Promise<ToolResult>;
 
 function setup(t: { after(fn: () => void): void }) {
   const home = new TempHome('pi-hc-subagent-');
@@ -80,15 +80,201 @@ test('subagent spawn: launches a core terminal with agent/task labels, waits for
   assert.equal(delegation.description, 'fix bug');
   assert.equal(delegation.taskId, result.details.taskId);
   assert.equal(run.name, 'fix-bug');
+  assert.equal(run.env!.PI_HC_CONTEXT_WINDOW, undefined);
   assert.deepEqual(run.labels, { 'pihc.agent': '1', 'pihc.task': 'fix bug' });
   assert.deepEqual(sendCalls, [{ target: 't2', text: 'do the thing' }], 'prompt goes through terminal.send, not a pipe');
   assert.equal(result.details.paneId, 't2');
   assert.equal(result.details.slug, 'fix-bug');
+  assert.equal(run.argv![run.argv!.indexOf('--thinking') + 1], 'high', 'omitted thinking inherits the parent level');
+  assert.equal(result.details.thinking, 'high');
+  assert.match(result.content[0]!.text, /thinking high/);
   const history = readHistory(preferredHistoryFile(home.path, repo));
   assert.equal(history.length, 1);
   assert.equal(history[0]!.description, 'fix bug');
   assert.equal(history[0]!.sessionFile, sessionFile);
+  assert.equal(history[0]!.thinking, 'high');
   assert.equal(history[0]!.status, 'running');
+});
+
+test('subagent spawn: contextWindow override is validated, passed via env, persisted and restored on resume', async (t) => {
+  const { home, repo, base } = setup(t);
+  const sessionFile = join(repo, 'ctx-session.jsonl');
+  writeFileSync(sessionFile, '{}\n');
+  const runCalls: Array<Parameters<CoreClientLike['run']>[0]> = [];
+  let current = terminalInfo({ id: 't2', parent: 't0', labels: {} });
+  const client = fakeCore({
+    run: async (opts) => {
+      runCalls.push(opts);
+      current = terminalInfo({ id: 't2', parent: 't0', labels: { ...opts.labels } });
+      return current;
+    },
+    getTerminal: async () => fakeChild(current.labels, sessionFile),
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  registerSubagentTool(pi as never, {
+    client,
+    env: base,
+    extPath: '/ext.ts',
+    getSessionId: () => 'master-id',
+    readinessTimeoutMs: 500,
+  });
+  for (const bad of [0, -1, 1.5, 'abc']) {
+    await assert.rejects(
+      execute(pi, { action: 'spawn', description: 'bad ctx', prompt: 'p', contextWindow: bad }, { cwd: repo }),
+      /contextWindow` must be a positive integer/,
+    );
+  }
+  assert.equal(runCalls.length, 0, 'invalid contextWindow never creates a terminal');
+
+  const result = await execute(pi, { action: 'spawn', description: 'ctx task', prompt: 'go', contextWindow: 200_000 }, {
+    cwd: repo,
+    sessionManager: { getSessionDir: () => join(home.path, 'sessions') },
+  });
+  assert.equal(runCalls.length, 1);
+  assert.equal(runCalls[0]!.env!.PI_HC_CONTEXT_WINDOW, '200000');
+  assert.equal(result.details.contextWindow, 200_000);
+  assert.match(result.content[0]!.text, /contextWindow 200000 tokens/);
+  const history = readHistory(preferredHistoryFile(home.path, repo));
+  assert.equal(history[0]!.contextWindow, 200_000);
+
+  const resumed = await execute(pi, { action: 'resume', taskId: result.details.taskId }, { cwd: repo });
+  assert.equal(runCalls.length, 2);
+  assert.equal(runCalls[1]!.env!.PI_HC_CONTEXT_WINDOW, '200000');
+  assert.equal(resumed.details.contextWindow, 200_000);
+  assert.equal(readHistory(preferredHistoryFile(home.path, repo)).at(-1)!.contextWindow, 200_000);
+});
+
+test('subagent spawn: model :level suffix is the only thinking override, validated, passed and restored on fresh resume', async (t) => {
+  const { home, repo, base } = setup(t);
+  const missingSessionFile = join(repo, 'not-created.jsonl');
+  const runCalls: Array<Parameters<CoreClientLike['run']>[0]> = [];
+  let current = terminalInfo({ id: 't2', parent: 't0', labels: {} });
+  const client = fakeCore({
+    run: async (opts) => {
+      runCalls.push(opts);
+      current = terminalInfo({ id: 't2', parent: 't0', labels: { ...opts.labels } });
+      return current;
+    },
+    getTerminal: async () => fakeChild(current.labels, missingSessionFile),
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  registerSubagentTool(pi as never, {
+    client,
+    env: base,
+    extPath: '/ext.ts',
+    getSessionId: () => 'master-id',
+    readinessTimeoutMs: 500,
+  });
+  const tool = pi.tools.get('hc_agent')!;
+  const properties = (tool.parameters as { properties?: Record<string, unknown> }).properties ?? {};
+  assert.ok(properties.model, 'model remains the thinking override carrier');
+  assert.equal('thinking' in properties, false, 'thinking is not a separate tool parameter');
+  assert.equal('effort' in properties, false, 'effort is not a separate tool parameter');
+  assert.match(typeof tool.description === 'string' ? tool.description : '', /:level suffix/i);
+  assert.ok(tool.promptGuidelines?.some((line) => line.includes(':level suffix')));
+
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'bad suffix', prompt: 'p', model: ':ultra' }, { cwd: repo }),
+    /Invalid thinking level "ultra"/,
+  );
+  assert.equal(runCalls.length, 0, 'invalid model suffix never creates a terminal');
+
+  const result = await execute(pi, {
+    action: 'spawn',
+    description: 'complex task',
+    prompt: 'go',
+    model: 'magpie/model-x:xhigh',
+  }, {
+    cwd: repo,
+    thinkingLevel: 'low',
+    sessionManager: { getSessionDir: () => join(home.path, 'sessions') },
+  });
+  assert.equal(runCalls.length, 1);
+  const argv = runCalls[0]!.argv!;
+  assert.equal(argv[argv.indexOf('--thinking') + 1], 'xhigh');
+  assert.equal(argv[argv.indexOf('--provider') + 1], 'magpie');
+  assert.equal(argv[argv.indexOf('--model') + 1], 'model-x');
+  assert.match(result.content[0]!.text, /model magpie\/model-x · thinking xhigh/);
+  assert.equal(result.details.thinking, 'xhigh');
+  assert.equal(result.details.model, 'magpie/model-x');
+  let history = readHistory(preferredHistoryFile(home.path, repo));
+  assert.equal(history[0]!.thinking, 'xhigh');
+  assert.equal(history[0]!.model, 'magpie/model-x');
+
+  const resumed = await execute(pi, { action: 'resume', taskId: result.details.taskId }, { cwd: repo });
+  assert.equal(runCalls.length, 2);
+  const resumeArgv = runCalls[1]!.argv!;
+  assert.equal(resumeArgv.includes('--session'), false, 'missing session file starts a fresh conversation');
+  assert.equal(resumeArgv[resumeArgv.indexOf('--thinking') + 1], 'xhigh');
+  assert.equal(resumeArgv[resumeArgv.indexOf('--model') + 1], 'model-x');
+  assert.equal(resumed.details.thinking, 'xhigh');
+  assert.equal(resumed.details.model, 'magpie/model-x');
+  history = readHistory(preferredHistoryFile(home.path, repo));
+  assert.equal(history.at(-1)!.thinking, 'xhigh');
+  assert.equal(history.at(-1)!.model, 'magpie/model-x');
+
+  await execute(pi, { action: 'spawn', description: 'bare suffix', prompt: 'go', model: ':minimal' }, {
+    cwd: repo,
+    model: { provider: 'magpie', id: 'parent-model' },
+    thinkingLevel: 'high',
+    sessionManager: { getSessionDir: () => join(home.path, 'sessions') },
+  });
+  const bareArgv = runCalls[2]!.argv!;
+  assert.equal(bareArgv[bareArgv.indexOf('--thinking') + 1], 'minimal');
+  assert.equal(bareArgv[bareArgv.indexOf('--provider') + 1], 'magpie');
+  assert.equal(bareArgv[bareArgv.indexOf('--model') + 1], 'parent-model');
+});
+
+test('subagent spawn/resume enforce pi-hc.maxThinking from Pi settings', async (t) => {
+  const { home, repo, base } = setup(t);
+  const sessionFile = join(repo, 'guarded.jsonl');
+  writeFileSync(sessionFile, '{}\n');
+  const runCalls: Array<Parameters<CoreClientLike['run']>[0]> = [];
+  let current = terminalInfo({ id: 't2', parent: 't0', labels: {} });
+  const client = fakeCore({
+    run: async (opts) => {
+      runCalls.push(opts);
+      current = terminalInfo({ id: 't2', parent: 't0', labels: { ...opts.labels } });
+      return current;
+    },
+    getTerminal: async () => fakeChild(current.labels, sessionFile),
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  registerSubagentTool(pi as never, {
+    client,
+    env: base,
+    extPath: '/ext.ts',
+    getSessionId: () => 'master-id',
+    readinessTimeoutMs: 500,
+  });
+  pi.settings['pi-hc'] = { maxThinking: 'turbo' };
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'bad config', prompt: 'p', model: 'magpie/model-x:high' }, { cwd: repo }),
+    /Invalid pi-hc\.maxThinking/,
+  );
+  pi.settings['pi-hc'] = { maxThinking: 'high' };
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'over ceiling', prompt: 'p', model: 'magpie/model-x:xhigh' }, { cwd: repo }),
+    /exceeds configured maximum "high"/,
+  );
+  assert.equal(runCalls.length, 0, 'ceiling violations never create a terminal');
+
+  const allowed = await execute(pi, { action: 'spawn', description: 'at ceiling', prompt: 'go', model: 'magpie/model-x:high' }, {
+    cwd: repo,
+    sessionManager: { getSessionDir: () => join(home.path, 'sessions') },
+  });
+  assert.equal(runCalls.length, 1);
+  assert.equal(runCalls[0]!.argv![runCalls[0]!.argv!.indexOf('--thinking') + 1], 'high');
+
+  pi.settings['pi-hc'] = { maxThinking: 'medium' };
+  await assert.rejects(
+    execute(pi, { action: 'resume', taskId: allowed.details.taskId }, { cwd: repo }),
+    /exceeds configured maximum "medium"/,
+  );
+  assert.equal(runCalls.length, 1, 'resume ceiling violation never creates a terminal');
 });
 
 test('subagent spawn: profile validation runs before any terminal side effect; profile args and identity are persisted', async (t) => {
@@ -120,14 +306,15 @@ test('subagent spawn: profile validation runs before any terminal side effect; p
     /unknown agent profile "missing"/,
   );
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', agent: 'reviewer', effort: 'max' }, { cwd: repo }),
-    /Effort "max" is not allowed for agent "reviewer"/,
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', agent: 'reviewer', model: 'anthropic/claude-sonnet:max' }, { cwd: repo }),
+    /Thinking level "max" is not allowed for agent "reviewer"/,
   );
   assert.equal(runCalls.length, 0, 'failed validation never creates a terminal');
 
   const result = await execute(pi, { action: 'spawn', description: 'review pr', prompt: 'review it', agent: 'reviewer' }, { cwd: repo });
   assert.equal(runCalls.length, 1);
   const argv = runCalls[0]!.argv!;
+  assert.equal(argv[argv.indexOf('--thinking') + 1], 'high', 'profile thinking default applies without a model suffix');
   const profileIndex = argv.indexOf(`--${AGENT_PROFILE_FLAG}`);
   assert.ok(profileIndex >= 0);
   const launch = JSON.parse(argv[profileIndex + 1]!) as { depth: number; filePath: string; digest: string };
@@ -139,6 +326,19 @@ test('subagent spawn: profile validation runs before any terminal side effect; p
   assert.match(result.content[0]!.text, /Agent: reviewer — Review changes\./);
   const history = readHistory(preferredHistoryFile(home.path, repo));
   assert.deepEqual(history.at(-1)!.agentProfile, launch);
+
+  const override = await execute(pi, {
+    action: 'spawn',
+    description: 'review pr 2',
+    prompt: 'review it again',
+    agent: 'reviewer',
+    model: 'anthropic/claude-sonnet:medium',
+  }, { cwd: repo });
+  assert.equal(runCalls.length, 2);
+  const overrideArgv = runCalls[1]!.argv!;
+  assert.equal(overrideArgv[overrideArgv.indexOf('--thinking') + 1], 'medium', 'model suffix overrides the profile thinking default');
+  assert.equal(overrideArgv[overrideArgv.indexOf('--model') + 1], 'claude-sonnet');
+  assert.equal(override.details.thinking, 'medium');
 });
 
 test('subagent spawn: allowedAgents scope restricts the agent argument', async (t) => {

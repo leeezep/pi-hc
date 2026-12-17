@@ -84,6 +84,8 @@ type SentMessage = { msg: { customType?: string; content?: unknown; display?: bo
 
 export interface FakePi {
   tools: Map<string, ToolDef>;
+  settings: Record<string, unknown>;
+  getSettings(): unknown;
   commands: Map<string, CommandDef>;
   listeners: Map<string, PiHandler[]>;
   flags: Map<string, boolean | string>;
@@ -123,8 +125,11 @@ export function fakePi(): FakePi {
   const entries: Array<[string, unknown]> = [];
   const emitted: Array<{ channel: string; data: unknown }> = [];
   const thinkingSets: string[] = [];
+  const settings: Record<string, unknown> = {};
   return {
     tools,
+    settings,
+    getSettings: () => structuredClone(settings),
     commands,
     listeners,
     flags,

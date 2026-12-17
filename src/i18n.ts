@@ -72,3 +72,10 @@ export function resolveLocale(env: NodeJS.ProcessEnv = process.env): Locale {
 export function activityMessages(locale: Locale = resolveLocale()): ActivityMessages {
   return locale === 'en' ? EN : ZH;
 }
+
+/** Startup warning shown when Pi is launched outside a Herdr/hc terminal. */
+export function noHerdrWarning(locale: Locale = resolveLocale()): string {
+  return locale === 'en'
+    ? 'pi-hc: Herdr/hc environment not detected (HC_TERMINAL_ID and HC_TERMINAL_SOCKET are missing). hc_agent, agents, terminal and the subagent widget were not registered; start Pi from a Herdr/hc terminal to enable them.'
+    : 'pi-hc: 未检测到 Herdr/hc 环境（缺少 HC_TERMINAL_ID / HC_TERMINAL_SOCKET），已跳过注册 hc_agent、agents、terminal 工具和子代理 widget；请在 Herdr/hc 终端中启动 Pi 以启用。';
+}

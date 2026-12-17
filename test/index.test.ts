@@ -10,15 +10,26 @@ test('index outside a core terminal registers only ask_user_question and profile
   env.delete('HC_TERMINAL_SOCKET');
   env.delete('PI_HC_SUBAGENT');
   env.delete('PI_HC_DELEGATION');
+  const notices: Array<{ message: string; level?: string }> = [];
   const pi = fakePi();
   await index(pi as never);
   assert.deepEqual([...pi.tools.keys()].sort(), ['ask_user_question']);
   assert.ok(pi.flags.has('pi-hc-agent-profile') || pi.listeners.get('session_start')!.length > 0);
-  await fire(pi, 'session_start', { reason: 'startup' }, { sessionManager: { getSessionFile: () => '/tmp/master.jsonl', getSessionId: () => 'master' } });
+  const ctx = {
+    ui: { notify: (message: string, level?: string) => { notices.push({ message, level }); } },
+    sessionManager: { getSessionFile: () => '/tmp/master.jsonl', getSessionId: () => 'master' },
+  };
+  await fire(pi, 'session_start', { reason: 'startup' }, ctx);
   assert.deepEqual([...pi.tools.keys()].sort(), ['ask_user_question']);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].level, 'warning');
+  assert.match(notices[0].message, /Herdr\/hc/);
+  assert.match(notices[0].message, /hc_agent/);
+  await fire(pi, 'session_start', { reason: 'resume' }, ctx);
+  assert.equal(notices.length, 1, 'missing Herdr warning is emitted once per startup');
 }));
 
-test('index master inside a core terminal registers agents, subagent, terminal, widget and community labels; worker omits subagent/terminal', withCleanup(async (cleanup) => {
+test('index master inside a core terminal registers agents, hc_agent, terminal, widget and community labels; worker omits hc_agent/terminal', withCleanup(async (cleanup) => {
   const env = cleanup.env();
   env.set('HC_TERMINAL_ID', 't0');
   env.set('HC_TERMINAL_SOCKET', '/tmp/pi-hc-no-such-core.sock');
@@ -35,7 +46,7 @@ test('index master inside a core terminal registers agents, subagent, terminal, 
   };
   const master = fakePi();
   await index(master as never);
-  assert.deepEqual([...master.tools.keys()].sort(), ['agents', 'ask_user_question', 'subagent', 'terminal']);
+  assert.deepEqual([...master.tools.keys()].sort(), ['agents', 'ask_user_question', 'hc_agent', 'terminal']);
   await fire(master, 'session_start', { reason: 'startup' }, ctx);
   await fire(master, 'session_shutdown');
 

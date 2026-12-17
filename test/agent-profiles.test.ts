@@ -13,8 +13,8 @@ import {
   planChildProfile,
   readLaunchedAgent,
   reviveProfileArgs,
-  selectProfileEffort,
   selectProfileModel,
+  selectProfileThinking,
 } from '../src/agent-profiles.ts';
 import { delegationScopeEvent, parseAgentProfile } from '@johnnywu/pi-agent-profiles';
 import { fakePi, fire } from './test-utils.ts';
@@ -51,15 +51,15 @@ test('piHcAgentTools keeps agents available in allowlist and modifier modes, res
   assert.deepEqual(piHcAgentTools(['+read', '-agents']), ['+read', '-agents']);
 });
 
-test('selectProfileEffort validates requested effort against the profile and supports max', () => {
-  assert.equal(selectProfileEffort(undefined, undefined), null);
-  assert.equal(selectProfileEffort(undefined, 'max'), 'max');
-  assert.throws(() => selectProfileEffort(undefined, 'bogus'), /Supported levels/);
-  assert.equal(selectProfileEffort(PROFILE, undefined), 'high');
-  assert.equal(selectProfileEffort(PROFILE, 'medium'), 'medium');
-  assert.throws(() => selectProfileEffort(PROFILE, 'max'), /not allowed for agent "reviewer"/);
+test('selectProfileThinking validates a requested model suffix level against the profile and supports max', () => {
+  assert.equal(selectProfileThinking(undefined, undefined), null);
+  assert.equal(selectProfileThinking(undefined, 'max'), 'max');
+  assert.throws(() => selectProfileThinking(undefined, 'bogus'), /Supported levels/);
+  assert.equal(selectProfileThinking(PROFILE, undefined), 'high');
+  assert.equal(selectProfileThinking(PROFILE, 'medium'), 'medium');
+  assert.throws(() => selectProfileThinking(PROFILE, 'max'), /not allowed for agent "reviewer"/);
   const unrestricted = parseAgentProfile('---\nname: free\nthinking: low\n---\n', '/p/free.md');
-  assert.equal(selectProfileEffort(unrestricted, 'max'), 'max');
+  assert.equal(selectProfileThinking(unrestricted, 'max'), 'max');
 });
 
 test('selectProfileModel validates requested models against the profile list and picks wildcard defaults', () => {

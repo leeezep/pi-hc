@@ -31,6 +31,7 @@ const child = (over: Partial<LiveChild> = {}): LiveChild => ({
   statusMs: null,
   finishedMs: null,
   turn: 0,
+  contextWindow: null,
   sessionFile: null,
   sessionId: null,
   ...over,
@@ -116,6 +117,7 @@ test('loadLiveChildren: only live direct children carrying the pihc.agent label,
             [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
             'pihc.task': 'real task',
             'pihc.activity': '正在读取 README.md',
+            'pihc.context-window': '200000',
             [SESSION_FILE_LABEL_KEY]: '/sessions/s1.jsonl',
             [SESSION_ID_LABEL_KEY]: 'sess-1',
           },
@@ -135,6 +137,7 @@ test('loadLiveChildren: only live direct children carrying the pihc.agent label,
   assert.equal(live[0]?.statusMs, created + 1_000);
   assert.equal(live[0]?.finishedMs, created + 2_000);
   assert.equal(live[0]?.turn, 2);
+  assert.equal(live[0]?.contextWindow, 200_000);
   assert.equal(live[0]?.sessionFile, '/sessions/s1.jsonl');
   assert.equal(live[0]?.sessionId, 'sess-1');
   assert.deepEqual(calls[0], { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } });
@@ -162,6 +165,7 @@ test('registerAgentsWidget renders session metrics belowEditor, hides when no ch
         [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
         'pihc.task': 'task one',
         'pihc.activity': '正在读取 package.json',
+        'pihc.context-window': '256000',
         [SESSION_FILE_LABEL_KEY]: '/sessions/s1.jsonl',
         [SESSION_ID_LABEL_KEY]: 'sess-1',
       },
@@ -200,7 +204,7 @@ test('registerAgentsWidget renders session metrics belowEditor, hides when no ch
   assert.equal(widgets.at(-1)?.placement, 'belowEditor');
   assert.deepEqual(widgets.at(-1)?.content, [
     't2(1m05s) [working] task one · 正在读取 package.json',
-    '  1 turn · ↑1.0k ↓100 R99k CH99.0% 26.1%/384k (auto)',
+    '  1 turn · ↑1.0k ↓100 R99k CH99.0% 39.1%/256k (auto)',
   ]);
   assert.ok(fileReadCalls.every((call) => call.offset !== undefined && call.limit !== undefined));
   assert.ok(fileReadCalls.every((call) => call.limit !== undefined && call.limit <= 401));

@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { historyFilePath, preferredHistoryFile } from './storage-layout.ts';
 import type { AgentLaunch } from './agent-profiles.ts';
+import type { ThinkingLevel } from './thinking.ts';
 
 export { historyFilePath, preferredHistoryFile };
 
@@ -42,6 +43,11 @@ export interface HistoryEntry {
   launchCommand: string[];
   /** Profile/scope launch identity, restored when a revived worker is relaunched. */
   agentProfile?: AgentLaunch;
+  /** Optional per-subagent context window override (tokens), restored on resume. */
+  contextWindow?: number;
+  /** Model/thinking chosen at spawn; restored on resume when the session file is missing. */
+  model?: string;
+  thinking?: ThinkingLevel;
   status: 'running' | 'settled' | 'consumed' | 'closed';
   outcome?: string | null;
   createdAt: number;

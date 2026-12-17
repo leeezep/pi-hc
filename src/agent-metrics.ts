@@ -30,6 +30,8 @@ export interface MetricsTarget {
   sessionId: string | null;
   createdMs: number | null;
   turn: number;
+  /** Per-child context window override (tokens) from the terminal label. */
+  contextWindow?: number | null;
 }
 
 interface NormalizedUsage extends AgentTokenUsage {
@@ -320,8 +322,11 @@ function computeMetrics(
       modelId = entry.modelId;
     }
   }
-  let contextWindow: number | null = null;
-  if (provider && modelId && resolveContextWindow) {
+  const overrideWindow = target.contextWindow;
+  let contextWindow: number | null = typeof overrideWindow === 'number' && Number.isFinite(overrideWindow) && overrideWindow > 0
+    ? overrideWindow
+    : null;
+  if (contextWindow === null && provider && modelId && resolveContextWindow) {
     try {
       const resolved = resolveContextWindow(provider, modelId);
       if (typeof resolved === 'number' && Number.isFinite(resolved) && resolved > 0) contextWindow = resolved;
@@ -422,11 +427,12 @@ async function scanAppended(
 }
 
 export function baseAgentMetrics(target: MetricsTarget): AgentMetrics {
+  const overrideWindow = target.contextWindow;
   return {
     createdAtMs: target.createdMs,
     turns: target.turn,
     model: null,
-    contextWindow: null,
+    contextWindow: typeof overrideWindow === 'number' && Number.isFinite(overrideWindow) && overrideWindow > 0 ? overrideWindow : null,
     contextTokens: null,
     contextPercent: null,
     usage: { ...EMPTY_USAGE },

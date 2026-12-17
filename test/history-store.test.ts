@@ -47,10 +47,13 @@ test('appendHistory: a file where the parent directory should be → ok:false', 
 test('append/read round-trip: rows append in order and the directory is created on demand', withCleanup(async (cleanup) => {
   const file = historyFilePath(cleanup.tempDir('hist').path, 'F:\\pi-hc');
   appendHistory(file, mk());
-  appendHistory(file, mk({ status: 'closed', closedAt: 2 }));
+  appendHistory(file, mk({ status: 'closed', closedAt: 2, contextWindow: 256_000, model: 'magpie/model-x', thinking: 'high' }));
   const entries = readHistory(file);
   assert.equal(entries.length, 2);
   assert.equal(entries[1].status, 'closed');
+  assert.equal(entries[1].contextWindow, 256_000);
+  assert.equal(entries[1].model, 'magpie/model-x');
+  assert.equal(entries[1].thinking, 'high');
   assert.ok(fs.existsSync(file));
 }));
 

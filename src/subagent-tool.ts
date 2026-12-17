@@ -1,5 +1,5 @@
 /**
- * Lightweight `subagent` tool: spawn a Pi worker in a herdr-core child terminal, resume a collected
+ * Lightweight `hc_agent` tool (works with Herdr): spawn a Pi worker in a herdr-core child terminal, resume a collected
  * task from the history ledger, or list live direct children. Prompts and reports use hc PTY
  * messaging (`terminal.send` / `agents`), and workers are shown by Herdr status + the TUI widget.
  */
@@ -14,11 +14,12 @@ import {
   parseAgentLaunch,
   planChildProfile,
   reviveProfileArgs,
-  selectProfileEffort,
   selectProfileModel,
+  selectProfileThinking,
   type AgentLaunch,
   type AgentScope,
 } from './agent-profiles.ts';
+import { CONTEXT_WINDOW_ENV, parseContextWindow } from './context-window.ts';
 import type { CoreClientLike, CoreEnv } from './core-client.ts';
 import { delegationEnv } from './delegation-core.ts';
 import { loadFamily } from './family-core.ts';
@@ -40,7 +41,13 @@ import {
   subRef,
   type Spawner,
 } from './subagent-spawn.ts';
-import { isThinkingLevel, type ThinkingLevel } from './thinking.ts';
+import {
+  assertThinkingWithinCeiling,
+  isThinkingLevel,
+  maxThinkingFromSettings,
+  splitModelThinkingSuffix,
+  type ThinkingLevel,
+} from './thinking.ts';
 import { toolError } from './tool-error.ts';
 import {
   childSessionDir,
@@ -50,13 +57,15 @@ import {
 type ToolParams = Record<string, unknown> | undefined;
 
 const SUBAGENT_DESCRIPTION =
-  'Delegate a self-contained task to a subagent: an isolated Pi session in its own herdr-core child terminal (separate context; a human can watch or talk to it in Herdr). '
-  + 'Actions: spawn | resume | list | help. The initial prompt and all replies go through hc PTY send; the worker reports back with agents action send. '
+  'hc_agent (works with Herdr): delegate a self-contained task to a Pi worker in a herdr-core child terminal (separate context; a human can watch or talk to it in the Herdr app). '
+  + 'Actions: spawn | resume | list | help. Optional model selects the worker model; append a :level suffix (off/minimal/low/medium/high/xhigh/max, e.g. provider/model:high or :high) to override the profile thinking default. Choose the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Optional contextWindow overrides the selected model\'s context window (tokens) for the child and its compaction/usage stats. The initial prompt and all replies go through hc PTY send; the worker reports back with agents action send. '
   + 'Use agents action read/list/stop/rm/renew to supervise children.';
 const SUBAGENT_MANUAL = [
-  'subagent manual',
+  'hc_agent manual',
   '',
-  'spawn — starts a Pi worker in a child terminal (parent = this terminal). `prompt` is the complete task; `description` labels the terminal (pihc.task) and the TUI widget. Optional `agent` selects a Markdown profile from ~/.pi/agent/agents or .pi/agents (fields: name, description, models, thinking, thinkingLevels, tools, skills, allowedAgents, maxDepth, systemPrompt, debug). Optional `cwd` targets an existing directory; default is this session cwd. `tab` places the child in a named app tab (`main` = your tab); omit it to keep it as a sub-agent row under your agent. Optional `model` / `effort` pin the worker model/thinking level; otherwise it inherits your current model.',
+  'Works with Herdr: spawn runs the worker in a herdr-core child terminal and the Herdr app lists it under this agent (or in the requested tab); status is reported through hc/OSC 7501, and messages use hc terminal.send.',
+  '',
+  'spawn — starts a Pi worker in a child terminal (parent = this terminal). `prompt` is the complete task; `description` labels the terminal (pihc.task) and the TUI widget. Optional `agent` selects a Markdown profile from ~/.pi/agent/agents or .pi/agents (fields: name, description, models, thinking, thinkingLevels, tools, skills, allowedAgents, maxDepth, systemPrompt, debug). Optional `cwd` targets an existing directory; default is this session cwd. `tab` places the child in a named app tab (`main` = your tab); omit it to keep it as a sub-agent row under your agent. Optional `model` selects the worker model; append `:off`…`:max` (`provider/model:high` or `:high`) to override the profile `thinking` default for this call. Choose the profile/model/level by task shape: low for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Without a suffix, the profile `thinking` default applies, else your current model/thinking. `pi-hc.maxThinking` in Pi settings caps the effective thinking level and rejects launches above it. Optional `contextWindow` (positive integer tokens) overrides the child model\'s context window for compaction and usage stats. Model, thinking and contextWindow are persisted in history and restored on resume.',
   '',
   'The tool returns once the prompt has been typed into the child through hc terminal.send. The worker receives it as a <hc from="..."> message. Instruct it (or let the delegation section tell it) to send its final report with agents action send; its health notices and core blocked/error/exit notes also arrive in your terminal input. Read a child with agents action read; send follow-ups with agents action send; interrupt/kill/remove with agents action stop/rm; restart it with agents action renew.',
   '',
@@ -122,6 +131,9 @@ function historyRow(opts: {
   revivedFrom?: string | null;
   status?: HistoryEntry['status'];
   outcome?: string | null;
+  contextWindow?: number | null;
+  model?: string | null;
+  thinking?: ThinkingLevel | null;
 }): HistoryEntry {
   return {
     taskId: opts.taskId,
@@ -136,6 +148,9 @@ function historyRow(opts: {
     ...(opts.slug ? { slug: opts.slug } : {}),
     ...(opts.tabName ? { tabName: opts.tabName } : {}),
     ...(opts.agentProfile ? { agentProfile: opts.agentProfile } : {}),
+    ...(opts.contextWindow ? { contextWindow: opts.contextWindow } : {}),
+    ...(opts.model ? { model: opts.model } : {}),
+    ...(opts.thinking ? { thinking: opts.thinking } : {}),
     status: opts.status ?? 'running',
     outcome: opts.outcome ?? null,
     createdAt: opts.createdAt,
@@ -156,7 +171,7 @@ export interface SubagentToolDeps {
 }
 
 export function registerSubagentTool(
-  pi: Pick<ExtensionAPI, 'registerTool'>,
+  pi: Pick<ExtensionAPI, 'registerTool'> & { getSettings?: () => unknown },
   deps: SubagentToolDeps,
 ): void {
   const { client, env } = deps;
@@ -172,10 +187,17 @@ export function registerSubagentTool(
   }
 
   async function executeSpawn(params: Record<string, unknown>, toolCtx: unknown) {
-    if (!client.available) return toolError('Error: subagent requires pi to run inside a herdr-core terminal (HC_TERMINAL_ID not set).');
-    const description = String(params.description ?? 'subagent').trim() || 'subagent';
+    if (!client.available) return toolError('Error: hc_agent requires pi to run inside a herdr-core terminal (HC_TERMINAL_ID not set).');
+    const description = String(params.description ?? 'hc-agent').trim() || 'hc-agent';
     const prompt = String(params.prompt ?? '').trim();
     if (!prompt) return toolError('Error: `prompt` must be a non-empty string');
+    const rawContextWindow = params.contextWindow;
+    const contextWindow = rawContextWindow === undefined || rawContextWindow === null || rawContextWindow === ''
+      ? null
+      : parseContextWindow(rawContextWindow);
+    if (rawContextWindow !== undefined && rawContextWindow !== null && rawContextWindow !== '' && contextWindow === null) {
+      return toolError('Error: `contextWindow` must be a positive integer (tokens).');
+    }
     const masterCwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
     const taskId = randomUUID();
     let masterModel: string | null = null;
@@ -211,26 +233,43 @@ export function registerSubagentTool(
         return toolError(`Error: unknown agent profile "${rawAgent}". Available: ${available || '(none)'}.${warningText}`);
       }
     }
-    let profileEffort: ThinkingLevel | null = null;
+    let maxThinking: ThinkingLevel | null = null;
     try {
-      profileEffort = selectProfileEffort(profile, params.effort);
+      maxThinking = maxThinkingFromSettings(pi.getSettings?.());
+    } catch (error) {
+      return toolError(`Error: ${(error as Error).message}`);
+    }
+    const rawModelParam = typeof params.model === 'string' ? params.model.trim() : '';
+    if (params.model !== undefined && (typeof params.model !== 'string' || rawModelParam === '')) {
+      return toolError('Error: `model` must be a non-empty string');
+    }
+    let requestedModel: string | undefined;
+    let suffixThinking: ThinkingLevel | null = null;
+    if (rawModelParam) {
+      try {
+        const parsed = splitModelThinkingSuffix(rawModelParam);
+        requestedModel = parsed.model ?? undefined;
+        suffixThinking = parsed.thinking;
+      } catch (error) {
+        return toolError(`Error: ${(error as Error).message}`);
+      }
+    }
+    let profileThinking: ThinkingLevel | null = null;
+    try {
+      profileThinking = selectProfileThinking(profile, suffixThinking);
     } catch (error) {
       return toolError(`Error: ${(error as Error).message}`);
     }
     let profileModel: string | null = null;
     try {
-      if (profile?.models?.length && params.model !== undefined && (typeof params.model !== 'string' || !params.model.trim())) {
-        return toolError('Error: `model` must be a non-empty string');
-      }
-      profileModel = selectProfileModel(profile, typeof params.model === 'string' ? params.model.trim() : undefined, () => {
+      profileModel = selectProfileModel(profile, requestedModel, () => {
         const registry = (toolCtx as { modelRegistry?: { getAvailable?: () => readonly { provider: string; id: string }[] } } | undefined)?.modelRegistry;
         return registry?.getAvailable?.() ?? [];
       });
     } catch (error) {
       return toolError(`Error: ${(error as Error).message}`);
     }
-    const explicitModel = typeof params.model === 'string' && params.model.trim() ? params.model.trim() : null;
-    if (params.model !== undefined && explicitModel === null) return toolError('Error: `model` must be a non-empty string');
+    const explicitModel = requestedModel ?? null;
     let profileArgs: string[] = [];
     let agentProfile: AgentLaunch | undefined;
     try {
@@ -241,7 +280,12 @@ export function registerSubagentTool(
       return toolError(`Error: ${(error as Error).message}`);
     }
     const model = profileModel ?? explicitModel ?? masterModel;
-    const thinking = profileEffort ?? (explicitModel ? null : masterThinking);
+    const thinking = profileThinking ?? masterThinking;
+    try {
+      assertThinkingWithinCeiling(thinking, maxThinking);
+    } catch (error) {
+      return toolError(`Error: ${(error as Error).message}`);
+    }
     const cwdParam = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : null;
     let cwd = masterCwd;
     if (cwdParam) {
@@ -277,7 +321,11 @@ export function registerSubagentTool(
       const spawned = await spawner.spawnWorker(
         { desiredTab: tab, description },
         cwd,
-        { PI_HC_SUBAGENT: '1', ...delegationEnv(delegation) },
+        {
+          PI_HC_SUBAGENT: '1',
+          ...(contextWindow !== null ? { [CONTEXT_WINDOW_ENV]: String(contextWindow) } : {}),
+          ...delegationEnv(delegation),
+        },
         argv,
       );
       paneId = spawned.paneId;
@@ -295,26 +343,36 @@ export function registerSubagentTool(
         sessionFile,
         launchCommand: [buildLaunchLine(argv)],
         ...(agentProfile ? { agentProfile } : {}),
+        contextWindow,
+        model,
+        thinking,
         createdAt: Date.now(),
       }));
       const lines = [
-        `started subagent ${subRef({ paneId, slug })} (task ${taskId})`,
+        `started hc_agent worker ${subRef({ paneId, slug })} (task ${taskId})`,
         `prompt sent through hc terminal.send; the worker reports back with agents action send`,
         ...(profile ? [`Agent: ${profile.name}${profile.description ? ` — ${profile.description}` : ''}`] : []),
         ...(model || thinking ? [`model ${model ?? 'default'} · thinking ${thinking ?? 'default'}`] : []),
+        ...(contextWindow !== null ? [`contextWindow ${contextWindow} tokens (override)`] : []),
       ];
       return {
         content: [{ type: 'text', text: lines.join('\n') }],
-        details: { paneId, taskId, slug, description, sessionFile },
+        details: { paneId, taskId, slug, description, sessionFile, contextWindow, model, thinking },
       };
     } catch (error) {
       if (paneId) await cleanupPane(paneId);
-      return toolError(`Error: failed to spawn subagent "${description}": ${(error as Error).message}`);
+      return toolError(`Error: failed to spawn hc_agent "${description}": ${(error as Error).message}`);
     }
   }
 
   async function executeResume(params: Record<string, unknown>, toolCtx: unknown) {
-    if (!client.available) return toolError('Error: subagent requires pi to run inside a herdr-core terminal.');
+    if (!client.available) return toolError('Error: hc_agent requires pi to run inside a herdr-core terminal.');
+    let maxThinking: ThinkingLevel | null = null;
+    try {
+      maxThinking = maxThinkingFromSettings(pi.getSettings?.());
+    } catch (error) {
+      return toolError(`Error: ${(error as Error).message}`);
+    }
     const masterCwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
     const rawTaskId = String(params.taskId ?? params.agentId ?? '').trim();
     if (!rawTaskId) return toolError('Error: missing taskId for resume.');
@@ -325,7 +383,7 @@ export function registerSubagentTool(
     const latest = latestGeneration(history, taskId);
     if (!latest) return toolError(`Error: no history for task "${taskId}".`);
     if (latest.sessionFile && bareSessionId(latest.sessionFile) === bareSessionId(deps.getSessionId())) {
-      return toolError('Error: this task is attributed to the master\'s own session; spawn a fresh subagent instead.');
+      return toolError('Error: this task is attributed to the master\'s own session; spawn a fresh hc_agent worker instead.');
     }
     const existing = await spawner.findExistingPane(latest.sessionFile);
     if (existing && existing.paneId !== env.terminalId) {
@@ -341,6 +399,13 @@ export function registerSubagentTool(
     } catch (error) {
       return toolError(`Error: failed to resume task "${taskId}": ${(error as Error).message}`);
     }
+    const storedModel = typeof latest.model === 'string' && latest.model.trim() ? latest.model : null;
+    const storedThinking = isThinkingLevel(latest.thinking) ? latest.thinking : null;
+    try {
+      assertThinkingWithinCeiling(storedThinking, maxThinking);
+    } catch (error) {
+      return toolError(`Error: ${(error as Error).message}`);
+    }
     const approve = isPathUnder(latest.cwd, masterCwd);
     const resumeFile = latest.sessionFile && existsSync(latest.sessionFile) ? latest.sessionFile : null;
     const parentSessionDir = (toolCtx as { sessionManager?: { getSessionDir?: () => string | undefined } } | undefined)
@@ -349,8 +414,10 @@ export function registerSubagentTool(
     const argv = [...buildLaunchParts({ nodePath: process.execPath, cliPath: process.argv[1] ?? '', extPath: deps.extPath }, {
       resumeFile,
       approve,
+      ...(resumeFile ? {} : { model: storedModel, thinking: storedThinking }),
       ...(sessionDir ? { sessionDir } : {}),
     }), ...profileArgs];
+    const contextWindow = parseContextWindow(latest.contextWindow);
     const delegation = {
       parentPaneId: env.terminalId,
       parentSessionId: bareSessionId(deps.getSessionId()),
@@ -362,7 +429,11 @@ export function registerSubagentTool(
       const spawned = await spawner.spawnWorker(
         { desiredTab: latest.tabName || null, description: latest.description },
         latest.cwd,
-        { PI_HC_SUBAGENT: '1', ...delegationEnv(delegation) },
+        {
+          PI_HC_SUBAGENT: '1',
+          ...(contextWindow !== null ? { [CONTEXT_WINDOW_ENV]: String(contextWindow) } : {}),
+          ...delegationEnv(delegation),
+        },
         argv,
       );
       paneId = spawned.paneId;
@@ -379,12 +450,15 @@ export function registerSubagentTool(
         sessionFile,
         launchCommand: [buildLaunchLine(argv)],
         ...(launch ? { agentProfile: launch } : {}),
+        contextWindow,
+        model: storedModel,
+        thinking: storedThinking,
         createdAt: Date.now(),
         revivedFrom: latest.paneId,
       }));
       return {
-        content: [{ type: 'text', text: `resumed subagent ${subRef({ paneId, slug: latest.slug })} from task ${taskId} (${resumeFile ? 'session restored' : 'session file missing; fresh conversation'}).` }],
-        details: { paneId, taskId, slug: latest.slug ?? null },
+        content: [{ type: 'text', text: `resumed subagent ${subRef({ paneId, slug: latest.slug })} from task ${taskId} (${resumeFile ? 'session restored' : 'session file missing; fresh conversation'})${contextWindow !== null ? ` · contextWindow ${contextWindow} tokens` : ''}${storedThinking ? ` · thinking ${storedThinking}` : ''}${storedModel ? ` · model ${storedModel}` : ''}.` }],
+        details: { paneId, taskId, slug: latest.slug ?? null, contextWindow, model: storedModel, thinking: storedThinking },
       };
     } catch (error) {
       if (paneId) await cleanupPane(paneId);
@@ -393,7 +467,7 @@ export function registerSubagentTool(
   }
 
   async function executeList() {
-    if (!client.available) return toolError('Error: subagent requires pi to run inside a herdr-core terminal.');
+    if (!client.available) return toolError('Error: hc_agent requires pi to run inside a herdr-core terminal.');
     try {
       const family = await loadFamily(client, env, true);
       const lines = family.children.map((child) => {
@@ -411,14 +485,17 @@ export function registerSubagentTool(
   }
 
   (pi as unknown as { registerTool(def: Record<string, unknown> & { name: string }): void }).registerTool({
-    name: 'subagent',
-    label: 'Subagent',
+    name: 'hc_agent',
+    label: 'HC Agent',
     description: SUBAGENT_DESCRIPTION,
-    promptSnippet: 'subagent: spawn a Pi worker in a herdr terminal, resume it, or list live children',
+    promptSnippet: 'hc_agent (Herdr): spawn a Pi worker in a herdr-core terminal, resume it, or list live children',
     promptGuidelines: [
-      'Use subagent spawn for self-contained work whose result matters or can run in parallel; the worker does not see this conversation, so put paths, acceptance criteria, test commands and the desired report shape into prompt.',
+      'Use hc_agent (the pi-hc tool that works with Herdr) spawn for self-contained work whose result matters or can run in parallel; the worker does not see this conversation, so put paths, acceptance criteria, test commands and the desired report shape into prompt.',
       'The worker receives your prompt through hc terminal.send and reports back with agents action send; inspect stalled children with agents action read and manage them with agents send/stop/rm/renew.',
-      'Pass description, prompt, cwd, tab, agent, model and effort as top-level arguments, not inside a parameters object.',
+      'Pass description, prompt, cwd, tab, agent, model and contextWindow as top-level arguments, not inside a parameters object.',
+      'Pick the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong profiles/models for ambiguous design, product or planning work.',
+      'Override thinking for one spawn with a model :level suffix (e.g. "provider/model:high" or ":high"); it wins over the profile thinking default. pi-hc.maxThinking caps the effective level before launch.',
+      'Use contextWindow (positive integer tokens) to give a child a different context budget from its selected model; it is persisted and restored on resume.',
     ],
     parameters: Type.Object({
       action: Type.Optional(Type.Union([
@@ -432,11 +509,11 @@ export function registerSubagentTool(
       prompt: Type.Optional(Type.String({ description: '[spawn] The complete self-contained task' })),
       cwd: Type.Optional(Type.String({ description: '[spawn] Existing directory to run in (absolute or workspace-relative)' })),
       tab: Type.Optional(Type.String({ description: '[spawn] Optional app tab name ("main" = your tab); omit for no pane' })),
-      model: Type.Optional(Type.String({ description: '[spawn] Optional model id; defaults to this session\'s model or the profile model' })),
-      effort: Type.Optional(Type.Union(
-        ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((level) => Type.Literal(level)),
-        { description: '[spawn] Optional thinking level' },
-      )),
+      model: Type.Optional(Type.String({ description: '[spawn] Optional model id; defaults to this session\'s model or the profile model. Append a :level suffix (off/minimal/low/medium/high/xhigh/max) such as provider/model:high or :high to override the profile thinking default for this call.' })),
+      contextWindow: Type.Optional(Type.Integer({
+        minimum: 1,
+        description: '[spawn] Optional context window override in tokens for this hc_agent worker (persisted for resume)',
+      })),
       taskId: Type.Optional(Type.String({ description: '[resume] Task id (or unique prefix) from the history ledger' })),
     }),
     prepareArguments: (args: unknown) => {

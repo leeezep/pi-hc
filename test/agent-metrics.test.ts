@@ -233,6 +233,31 @@ test('SessionMetricsReader falls back to the session header timestamp and handle
   assert.equal(changed.contextTokens, 50_000, 'branch walk keeps the latest assistant usage');
 });
 
+test('SessionMetricsReader uses a per-target contextWindow override instead of the model registry', async () => {
+  const lines = [
+    entryLine(header()),
+    entryLine({ type: 'model_change', id: 'm1', parentId: null, provider: 'magpie', modelId: 'auto/deepseek-v4.1-flash' }),
+    entryLine(userEntry('u1', 'm1')),
+    entryLine(assistantEntry('a1', 'u1', { input: 1_000, output: 100, cacheRead: 99_000 })),
+  ];
+  const { client } = fakeLines(lines);
+  const reader = new SessionMetricsReader(client, { resolveContextWindow: () => 384_000 });
+  const target = {
+    sessionFile: '/sessions/s1.jsonl',
+    sessionId: 'sess-1',
+    createdMs: null,
+    turn: 0,
+    contextWindow: 256_000,
+  };
+  const override = await reader.read(target);
+  assert.equal(override.contextWindow, 256_000);
+  assert.equal(override.contextTokens, 100_100);
+  assert.equal(override.contextPercent, (100_100 / 256_000) * 100);
+  assert.equal(baseAgentMetrics(target).contextWindow, 256_000);
+  const fallback = await reader.read({ ...target, contextWindow: null });
+  assert.equal(fallback.contextWindow, 384_000, 'without an override the model registry still supplies the window');
+});
+
 test('SessionMetricsReader validates headers, resets invalid state, and returns base metrics without labels', async () => {
   const lines = [entryLine(header('sess-1')), entryLine(userEntry('u1', null))];
   const { client } = fakeLines(lines);
