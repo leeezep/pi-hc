@@ -39,6 +39,7 @@ import {
 import { agentLabels, CONTEXT_WINDOW_LABEL_KEY } from './family-core.ts';
 import { registerHealth } from './health.ts';
 import { noHerdrWarning } from './i18n.ts';
+import { ASK_OUTPUT_SCHEMA } from './output-schemas.ts';
 import { bareSessionId } from './session-utils.ts';
 import { registerSubagentTool } from './subagent-tool.ts';
 import {
@@ -100,10 +101,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
       onParentReport: health.markParentReported,
       getDepthPolicy: () => currentPolicy,
       renewChild: (terminal, task, limits, toolCtx) => {
-        if (!subagentRuntime) return Promise.resolve({
-          content: [{ type: 'text', text: 'Error: hc_agent spawn/resume is unavailable at this depth.' }],
-          details: { error: 'SPAWN_UNAVAILABLE' },
-        });
+        if (!subagentRuntime) {
+          return Promise.reject(new Error('hc_agent spawn/resume is unavailable at this depth.'));
+        }
         return subagentRuntime.renewChild(terminal, task, limits, toolCtx);
       },
     });
@@ -190,6 +190,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     description: ASK_TOOL_DESCRIPTION,
     promptGuidelines: ASK_PROMPT_GUIDELINES,
     parameters: ASK_PARAMETERS,
+    outputSchema: ASK_OUTPUT_SCHEMA,
     prepareArguments: prepareAskArguments,
     async execute(_tc, params, signal, _upd, ctx) {
       const prepared = prepareAsk(params);

@@ -70,6 +70,7 @@ import {
   childSessionDir,
   SESSION_FILE_LABEL_KEY,
 } from './transcript-core.ts';
+import { HC_AGENT_OUTPUT_SCHEMA } from './output-schemas.ts';
 
 type ToolParams = Record<string, unknown> | undefined;
 
@@ -215,6 +216,7 @@ export interface SubagentToolDeps {
 export interface RenewedChildResult {
   content: Array<{ type: 'text'; text: string }>;
   details: Record<string, unknown>;
+  structuredContent?: Record<string, unknown>;
 }
 
 export interface SubagentToolRuntime {
@@ -242,7 +244,7 @@ export function registerSubagentTool(
     try { await client.remove(paneId); } catch { /* core reaps finished terminals */ }
   }
 
-  async function executeSpawn(params: Record<string, unknown>, toolCtx: unknown) {
+  async function executeSpawn(params: Record<string, unknown>, toolCtx: unknown, resultAction: 'spawn' | 'fork' = 'spawn') {
     if (!client.available) return toolError('Error: hc_agent requires pi to run inside a herdr-core terminal (HC_TERMINAL_ID not set).');
     const description = String(params.description ?? 'hc-agent').trim() || 'hc-agent';
     const prompt = String(params.prompt ?? '').trim();
@@ -452,16 +454,19 @@ export function registerSubagentTool(
         ...(forkFile ? [`forked from ${forkFile}`] : []),
         ...(reservation.warning ? [`[pi-hc soft capacity] ${reservation.warning}`] : []),
       ];
+      const details: Record<string, unknown> = {
+        action: resultAction,
+        paneId, taskId, slug, description, sessionFile, contextWindow, model, thinking,
+        maxTurns, maxSteps, depth: agentProfile?.depth ?? scope.depth + 1,
+        readOnly: depthPolicy(agentProfile).readOnly,
+        receipt,
+        ...(forkFile ? { forkedFrom: forkFile } : {}),
+        capacity: capacityDetails(reservation),
+      };
       return {
         content: [{ type: 'text', text: lines.join('\n') }],
-        details: {
-          paneId, taskId, slug, description, sessionFile, contextWindow, model, thinking,
-          maxTurns, maxSteps, depth: agentProfile?.depth ?? scope.depth + 1,
-          readOnly: depthPolicy(agentProfile).readOnly,
-          receipt,
-          ...(forkFile ? { forkedFrom: forkFile } : {}),
-          capacity: capacityDetails(reservation),
-        },
+        details,
+        structuredContent: details,
       };
     } catch (error) {
       if (paneId) await cleanupPane(paneId);
@@ -495,9 +500,17 @@ export function registerSubagentTool(
     }
     const existing = await spawner.findExistingPane(latest.sessionFile);
     if (existing && existing.paneId !== env.terminalId) {
+      const details: Record<string, unknown> = {
+        action: 'resume',
+        reused: true,
+        paneId: existing.paneId,
+        taskId,
+        slug: latest.slug ?? null,
+      };
       return {
         content: [{ type: 'text', text: `resumed subagent ${subRef({ paneId: existing.paneId, slug: latest.slug })} from task ${taskId} (reused existing pane; pi still running there).` }],
-        details: { paneId: existing.paneId, taskId, slug: latest.slug ?? null },
+        details,
+        structuredContent: details,
       };
     }
     let launch = parseAgentLaunch(latest.agentProfile);
@@ -603,15 +616,19 @@ export function registerSubagentTool(
         createdAt: Date.now(),
         revivedFrom: latest.paneId,
       }));
+      const details: Record<string, unknown> = {
+        action: 'resume',
+        reused: false,
+        paneId, taskId, slug: latest.slug ?? null, contextWindow, model: storedModel, thinking: storedThinking,
+        maxTurns, maxSteps, sessionFile, sessionRestored: resumeFile !== null,
+        depth: launch?.depth ?? 1,
+        readOnly: depthPolicy(launch).readOnly,
+        capacity: capacityDetails(reservation),
+      };
       return {
         content: [{ type: 'text', text: `resumed subagent ${subRef({ paneId, slug: latest.slug })} from task ${taskId} (${resumeFile ? 'session restored' : 'session file missing; fresh conversation'})${contextWindow !== null ? ` · contextWindow ${contextWindow} tokens` : ''}${storedThinking ? ` · thinking ${storedThinking}` : ''}${storedModel ? ` · model ${storedModel}` : ''}.${reservation.warning ? `\n[pi-hc soft capacity] ${reservation.warning}` : ''}` }],
-        details: {
-          paneId, taskId, slug: latest.slug ?? null, contextWindow, model: storedModel, thinking: storedThinking,
-          maxTurns, maxSteps, sessionFile, sessionRestored: resumeFile !== null,
-          depth: launch?.depth ?? 1,
-          readOnly: depthPolicy(launch).readOnly,
-          capacity: capacityDetails(reservation),
-        },
+        details,
+        structuredContent: details,
       };
     } catch (error) {
       if (paneId) await cleanupPane(paneId);
@@ -651,7 +668,7 @@ export function registerSubagentTool(
       prompt,
       _forkFile: source,
       ...(sourceTaskId ? { _sourceTaskId: sourceTaskId } : {}),
-    }, toolCtx);
+    }, toolCtx, 'fork');
   }
 
   async function renewChild(
@@ -673,9 +690,17 @@ export function registerSubagentTool(
     const paneId = String(resumed.details.paneId ?? '');
     if (!paneId) return toolError('Error: resumed child did not report a terminal.');
     const receipt = await deliverAgentMessage(client, env.terminalId, paneId, task);
+    const details: Record<string, unknown> = {
+      ...resumed.details,
+      action: 'renew',
+      receipt,
+      previousPaneId: oldTerminal.id,
+      renewed: true,
+    };
     return {
       content: [{ type: 'text', text: `${resumed.content[0]?.text ?? 'resumed child'}\nnext task sent; receipt ${receipt.messageId} (${receipt.state})` }],
-      details: { ...resumed.details, receipt, previousPaneId: oldTerminal.id, renewed: true },
+      details,
+      structuredContent: details,
     };
   }
 
@@ -688,9 +713,11 @@ export function registerSubagentTool(
         const task = child.task ?? child.name ?? '';
         return `${child.address} [${child.state}/${status}] ${task}`.trim();
       });
+      const details: Record<string, unknown> = { action: 'list', children: family.children };
       return {
         content: [{ type: 'text', text: lines.length ? lines.join('\n') : 'No direct subagents on this core terminal.' }],
-        details: { children: family.children },
+        details,
+        structuredContent: details,
       };
     } catch (error) {
       return toolError(`Error: failed to list subagents: ${(error as Error).message}`);
@@ -702,6 +729,7 @@ export function registerSubagentTool(
     label: 'HC Agent',
     description: SUBAGENT_DESCRIPTION,
     promptSnippet: 'hc_agent (Herdr): spawn a Pi worker in a herdr-core terminal, resume it, or list live children',
+    outputSchema: HC_AGENT_OUTPUT_SCHEMA,
     promptGuidelines: [
       'Use hc_agent (the pi-hc tool that works with Herdr) spawn for self-contained work whose result matters or can run in parallel; the worker does not see this conversation, so put paths, acceptance criteria, test commands and the desired report shape into prompt.',
       'The worker receives your prompt through hc terminal.send and reports back with hc_agents action send; inspect stalled children with hc_agents action read and manage them with hc_agents send/stop/rm/renew.',
@@ -711,6 +739,7 @@ export function registerSubagentTool(
       'Override thinking for one spawn with a model :level suffix (e.g. "provider/model:high" or ":high"); it wins over the profile thinking default. pi-hc.maxThinking caps the effective level before launch.',
       'Use contextWindow (positive integer tokens) to give a child a different context budget from its selected model; it is persisted and restored on resume.',
       'Capacity is a soft tree-wide advisory (default 8 live descendants below the top-level root; the root is not counted). When spawn/resume/fork returns a capacity warning, tell the user and decide whether continuing is appropriate; never refuse an explicit user instruction to create more workers.',
+      'Codemode scripts can call hc_agent directly and receive action-tagged structuredContent; batch independent spawns with Promise.allSettled and coordinate children with hc_agents.',
     ],
     parameters: Type.Object({
       action: Type.Optional(Type.Union([
@@ -748,7 +777,10 @@ export function registerSubagentTool(
       if (action === 'resume') return executeResume(flat, toolCtx);
       if (action === 'fork') return executeFork(flat, toolCtx);
       if (action === 'list') return executeList();
-      if (action === 'help') return { content: [{ type: 'text', text: SUBAGENT_MANUAL }], details: {} };
+      if (action === 'help') {
+        const details = { action: 'help' };
+        return { content: [{ type: 'text', text: SUBAGENT_MANUAL }], details, structuredContent: details };
+      }
       return toolError(`Error: unknown action "${action}" (valid: spawn, resume, fork, list, help)`);
     },
   });

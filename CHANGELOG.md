@@ -4,6 +4,10 @@ pi shows the entries newer than your last seen version under "Extension Updates"
 
 ## [Unreleased]
 
+### Added
+
+- All pi-hc tools (`hc_agents`, `hc_agent`, and `ask_user_question`) now declare `outputSchema` and return matching `structuredContent` (the same JSON payload as `details`); `hc_agents` and `hc_agent` results include an `action` discriminator. Pi codemode scripts receive structured values directly instead of text.
+
 ### Changed
 
 - Renamed the `agents` family/control tool to `hc_agents` (parallel to `hc_agent`). Existing agent-profile tool entries using the legacy `agents` / `+agents` / `-agents` spellings are normalized automatically.

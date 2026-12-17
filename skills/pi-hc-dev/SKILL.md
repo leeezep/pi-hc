@@ -30,6 +30,7 @@ npm run pack:check
 - `hc_agent` spawns nested Pi workers with profiles/model/thinking/contextWindow; `hc_agents renew` preserves history with `pi --session`; `hc_agent fork` uses `pi --fork`.
 - Widget rows show model, status, task, activity, elapsed, turns, steps and footer-style tokens, aligned by display width with fixed two-space gaps and max 10 lines.
 - Activity strings use `src/i18n.ts` (Chinese default, `PI_HC_LANG=en`); tool descriptions and guidelines stay English.
+- All registered tools declare `outputSchema` and return matching `structuredContent` (same payload as `details`); update `src/output-schemas.ts` alongside any result-shape change.
 
 ## Host upgrade checklist
 

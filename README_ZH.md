@@ -14,6 +14,7 @@
   - `wait` 直接使用 native core `terminal.wait`，禁止 sleep/ls 轮询；支持 target/targets、`children:any/all`、超时和取消。默认 180 秒超时只是 check-in。`reason:"message"`/`messageWake:true` 是唤醒信号，不是持久消息或模型已读；随后用 `inbox` 读全文并 `ack`。返回 stopReason、token/货币成本（没有 `usage.cost.total` 时 cost 为 null）及嵌套统计。
   - `stats` 输出每个 agent 的 stopReason、turns、steps、token、可用时的货币成本、descendants 和聚合 treeCost。
   - `stop` 中断/结束；`rm` kill 后删除子终端。
+  - 每个 `hc_agents` 结果的 JSON payload 都带 `action` 字段区分动作。
 - **`hc_agent` 工具（配合 Herdr）**：`spawn`、`resume`、`fork`、`list`、`help`。depth 1 worker 可编辑和继续 spawn，depth 2 为只读且不能 spawn/stop/rm/renew。`fork` 使用 `pi --fork` 保留完整 session 与 lineage，不做有风险的消息范围切片。在 herdr-core 子终端里启动隔离 Pi 会话（Herdr app 会将其列在当前 agent 下或指定 tab 中），使用独立 `--session-dir`，等 session 就绪后通过 hc `terminal.send` 发送初始 prompt。可选 `model` 选择子会话模型；在末尾追加 `:level` 后缀（`off`…`max`，例如 `provider/model:high` 或 `:high`）可在本次调用中覆盖 profile 的 `thinking` 默认值。按任务形态选择 profile/model/等级：侦察、查找和机械工作用 low；常规实现和聚焦评审用 medium/high；目标明确的复杂任务用 high/xhigh/max；模糊的设计、产品或规划工作选更擅长理解意图的模型。没有后缀时使用 profile 的 `thinking` 默认值，否则继承父会话的模型/thinking。Pi 设置中的 `pi-hc.maxThinking` 会限制有效等级，超过上限的请求会在启动前失败。模型、thinking 以及可选 `contextWindow`（正整数 token，覆盖所选模型的上下文窗口，作用于压缩阈值与上下文统计）都会写入历史并在 `resume` 时恢复。worker 用 `hc_agents action send` 回传给父，父可用 `hc_agents action read` 查看。worker 可用 `hc_agents action list`/`send` 发现并联系兄弟 worker（兄弟之间不能互相 `read`）；主 agent 根据用户任务判断是否需要联系兄弟代理的直系子代理，如需则在任务 prompt 中说明协作路径。
 - **Agent profiles**：`~/.pi/agent/agents` / `.pi/agents` 中的 Markdown profile，控制子会话的 prompt、skills、tools、模型、thinking、允许的 agent 和深度。最小 frontmatter 示例：
 
@@ -45,6 +46,7 @@
 - **自动通知**：子会话出错、阻塞在对话框、或结束时没有汇报，会通过 hc send 向同为 pi-hc agent 的父终端发送通知（`[silent_done]` 仅发一次，直到真正汇报）。
 - **自动父级通知**：error、aborted、blocked 和一次性 silent_done 完成通知带 stopReason 与成本；显式 hc_agents send 上报后不会再发重复完成通知。
 - **TUI widget**：FleetView 风格的静态 widget，列出当前存活的直系 subagent；默认位于编辑器上方（`aboveEditor`），将 `pi-hc.widgetPlacement` 设为 `belowEditor` 可移回编辑器下方。顶部一行紧凑摘要（`1 active agent · 1 subagent`），随后每个 child 一行静态记录，按终端显示宽度补齐列（中文按 2 列计）并用两个空格固定间隔，所有行左右对齐便于横向对比：`<任务>  <状态>  <模型>  <当前行为>  <耗时>  <轮数>  <步数>  <主 footer 同格式的 token/缓存/上下文统计>`。第一列显示任务名而不是 herdr-core 终端地址，超过 24 个显示列时用 `…` 省略，例如 `    wait-resume-test  done  auto/deepseek-v4.1-flash  4m37s  3 turns  12 steps  ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`；不支持交互导航或操作。worker 会在关键节点把当前行为写入 `pihc.activity` 标签（思考、读取/编辑文件、运行命令、等待回答等）；默认中文，设置 `PI_HC_LANG=en` 可切换为英文。任务上报 `done`、`idle` 或 `error` 后，已运行时长冻结。创建 subagent 时会按任务描述生成一个可读的 core 终端名（ASCII slug，存活终端间唯一）。统计通过 core `file.read` 的 `offset`/`limit` 分块增量读取子会话 JSONL；完整状态仍由 Herdr app 根据 Pi 原生 OSC 7501 显示。
+- **结构化工具输出**：`hc_agents`、`hc_agent`、`ask_user_question` 均声明 `outputSchema` 并返回与 `details` 一致的 `structuredContent`（同一份 JSON payload）；Pi codemode 脚本会直接收到结构化值，`hc_agents` 和 `hc_agent` 的结果带 `action` 字段区分动作。
 - **其他工具**：`ask_user_question`（由 Pi 原生 blocked 上报展示对话框）。
 
 ## 安装

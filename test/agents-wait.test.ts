@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { registerAgentsTool } from '../src/agents-tool.ts';
 import type { WaitResult } from '../src/core-client.ts';
 import { SESSION_FILE_LABEL_KEY, SESSION_ID_LABEL_KEY } from '../src/transcript-core.ts';
-import { fakeCore, fakePi, jsonl, terminalInfo } from './test-utils.ts';
+import { assertStructured, fakeCore, fakePi, jsonl, terminalInfo } from './test-utils.ts';
 
 function result(over: Partial<WaitResult>): WaitResult {
   return { terminal: 'parent', ended: false, reason: 'timeout', turn: 0, children: [], ...over };
@@ -34,6 +34,7 @@ test('hc_agents wait uses native children:any/all and returns immediately for pa
   assert.equal(message.details.timedOut, false);
   assert.equal(message.details.stopReason, 'running');
   assert.equal(message.details.agents.length, 1);
+  assertStructured(pi.tools.get('hc_agents')!, message);
 
   await execute('tc', { action: 'wait', children: 'all', timeout: 5 }, undefined, undefined, {});
   assert.deepEqual(calls[1]!.opts, { timeout: 5, children: 'all', signal: undefined });
@@ -76,6 +77,7 @@ test('hc_agents wait message wake projects the source child, not the waiter root
   assert.equal(wake.details.agents[0]!.terminal.address, 'child');
   assert.equal(wake.details.agents[0]!.stopReason, 'running');
   assert.equal(wake.details.cost.available, false, 'root session cost must not be projected onto the child wake');
+  assertStructured(pi.tools.get('hc_agents')!, wake);
 });
 
 test('hc_agents wait targets direct children, projects stopReason/cost and validates timeout', async () => {
@@ -95,6 +97,7 @@ test('hc_agents wait targets direct children, projects stopReason/cost and valid
   assert.equal(completed.details.stopReason, 'completed');
   assert.equal(completed.details.cost.available, false);
   assert.equal(completed.details.timedOut, false);
+  assertStructured(pi.tools.get('hc_agents')!, completed);
   await assert.rejects(execute('tc', { action: 'wait', timeout: 0 }, undefined, undefined, {}) as Promise<unknown>, /timeout/);
   await assert.rejects(execute('tc', { action: 'wait', target: 'other' }, undefined, undefined, {}) as Promise<unknown>, /not a managed direct child/);
 });

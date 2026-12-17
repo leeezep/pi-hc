@@ -13,7 +13,7 @@ import {
   SESSION_FILE_LABEL_KEY,
   SESSION_ID_LABEL_KEY,
 } from '../src/transcript-core.ts';
-import { TempHome, fakeCore, fakePi, fakeWatch, terminalInfo, type FakePi } from './test-utils.ts';
+import { TempHome, assertStructured, fakeCore, fakePi, fakeWatch, terminalInfo, type FakePi } from './test-utils.ts';
 
 interface ToolResult { content: Array<{ text: string }>; details: Record<string, unknown> }
 const execute = (pi: FakePi, params: Record<string, unknown>, ctx: unknown = { cwd: '/repo' }) =>
@@ -87,6 +87,7 @@ test('subagent spawn: launches a core terminal with agent/task labels, waits for
   assert.deepEqual(sendCalls, [{ target: 't2', text: 'do the thing' }], 'prompt goes through terminal.send, not a pipe');
   assert.equal(result.details.paneId, 't2');
   assert.equal(result.details.slug, 'fix-bug');
+  assertStructured(pi.tools.get('hc_agent')!, result);
   assert.equal(run.argv![run.argv!.indexOf('--thinking') + 1], 'high', 'omitted thinking inherits the parent level');
   assert.equal(result.details.thinking, 'high');
   assert.match(result.content[0]!.text, /thinking high/);
@@ -137,6 +138,7 @@ test('subagent spawn: contextWindow override is validated, passed via env, persi
   assert.equal(runCalls[0]!.env!.PI_HC_CONTEXT_WINDOW, '200000');
   assert.equal(result.details.contextWindow, 200_000);
   assert.match(result.content[0]!.text, /contextWindow 200000 tokens/);
+  assertStructured(pi.tools.get('hc_agent')!, result);
   const history = readHistory(preferredHistoryFile(home.path, repo));
   assert.equal(history[0]!.contextWindow, 200_000);
 
@@ -144,6 +146,7 @@ test('subagent spawn: contextWindow override is validated, passed via env, persi
   assert.equal(runCalls.length, 2);
   assert.equal(runCalls[1]!.env!.PI_HC_CONTEXT_WINDOW, '200000');
   assert.equal(resumed.details.contextWindow, 200_000);
+  assertStructured(pi.tools.get('hc_agent')!, resumed);
   assert.equal(readHistory(preferredHistoryFile(home.path, repo)).at(-1)!.contextWindow, 200_000);
 });
 
@@ -449,6 +452,7 @@ test('subagent resume: restores profile args, resumes session, and refuses the m
 
   const resumed = await execute(pi, { action: 'resume', taskId: 'task-1234' }, { cwd: repo });
   assert.equal(resumed.details.paneId, 't7');
+  assertStructured(pi.tools.get('hc_agent')!, resumed);
   assert.equal(runCalls.length, 1);
   const argv = runCalls[0]!.argv!;
   assert.equal(argv[argv.indexOf('--session') + 1], sessionFile);
@@ -463,6 +467,7 @@ test('subagent resume: restores profile args, resumes session, and refuses the m
   existing = [terminalInfo({ id: 't9', parent: 't0', labels: { [AGENT_LABEL_KEY]: '1', 'pihc.session': sessionFile } })];
   const reused = await execute(pi, { action: 'resume', taskId: 'task-1234' }, { cwd: repo });
   assert.equal(reused.details.paneId, 't9');
+  assertStructured(pi.tools.get('hc_agent')!, reused);
   assert.equal(runCalls.length, 1);
 
   // A history row attributed to the master's own session is refused.
@@ -517,9 +522,31 @@ test('subagent fork uses pi --fork with full-session lineage, limits, and no mes
   assert.equal(result.details.maxTurns, 4);
   assert.equal(result.details.readOnly, false);
   assert.ok(result.details.receipt);
+  assertStructured(pi.tools.get('hc_agent')!, result);
   const rows = readHistory(preferredHistoryFile(process.env.PI_CODING_AGENT_DIR!, repo));
   assert.equal(rows.at(-1)!.forkedFrom, source);
   await assert.rejects(execute(pi, { action: 'fork', sessionFile: join(repo, 'missing.jsonl') }, { cwd: repo }), /existing Pi session file/);
+});
+
+test('subagent list and help return structured content matching outputSchema', async (t) => {
+  const { repo, base } = setup(t);
+  const self = terminalInfo({ id: 't0', status: 'idle', statusApp: 'pi', labels: { 'pihc.agent': '1', 'pihc.peer': '1' } });
+  const child = terminalInfo({ id: 't2', parent: 't0', status: 'idle', statusApp: 'pi', labels: { 'pihc.agent': '1', 'pihc.task': 'inspect' } });
+  const client = fakeCore({
+    getTerminal: async (id) => (id === 't0' ? self : id === 't2' ? child : null),
+    listTerminals: async () => [self, child],
+  });
+  const pi = fakePi();
+  registerSubagentTool(pi as never, { client, env: base, extPath: '/ext.ts', getSessionId: () => 'master' });
+  const tool = pi.tools.get('hc_agent')!;
+
+  const list = await execute(pi, { action: 'list' }, { cwd: repo });
+  assert.match(list.content[0]!.text, /t2 \[live\/idle\] inspect/);
+  assertStructured(tool, list);
+
+  const help = await execute(pi, { action: 'help' }, { cwd: repo });
+  assert.match(help.content[0]!.text, /hc_agent manual/);
+  assertStructured(tool, help);
 });
 
 test('subagent depth-2 rejects but soft tree capacity warns and still spawns', async (t) => {
@@ -553,6 +580,7 @@ test('subagent depth-2 rejects but soft tree capacity warns and still spawns', a
   assert.match(capacity.warning ?? '', /advisory only and never blocks creation/i);
   assert.match(allowed.content[0]!.text, /pi-hc soft capacity/i);
   assert.ok(allowed.details.receipt, 'spawn still sends its initial prompt');
+  assertStructured(atCapacity.tools.get('hc_agent')!, allowed);
 
   const leaf = fakePi();
   registerSubagentTool(leaf as never, {

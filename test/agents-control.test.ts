@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import type { TerminalInfo } from '../src/core-client.ts';
 import { registerAgentsTool } from '../src/agents-tool.ts';
 import { agentLabels } from '../src/family-core.ts';
+import { deliverAgentMessage } from '../src/message-journal.ts';
 import { SESSION_ID_LABEL_KEY } from '../src/transcript-core.ts';
-import { fakeCore, fakePi, terminalInfo } from './test-utils.ts';
+import { assertStructured, fakeCore, fakePi, terminalInfo } from './test-utils.ts';
 
 function labelCore(terminals: TerminalInfo[]) {
   const records = new Map(terminals.map((t) => [t.id, { ...t, labels: { ...t.labels } }]));
@@ -59,6 +60,7 @@ test('hc_agents ls lists every core terminal with labels and honors include_fini
   assert.deepEqual(calls.at(-1), { all: true });
   assert.deepEqual(all.details.terminals.map((terminal) => terminal.address), ['t1', 't2']);
   assert.deepEqual(all.details.terminals[0]!.labels, { role: 'worker' });
+  assertStructured(tool, all);
   await execute('tc', { action: 'ls' }, undefined, undefined, {});
   assert.deepEqual(calls.at(-1), {});
 });
@@ -81,7 +83,12 @@ test('hc_agents renew delegates to session-preserving resume and returns its rea
         content: [{ type: 'text', text: 'resumed through pi --session' }],
         details: {
           paneId: 't9', taskId: 'task-1', sessionRestored: true,
-          receipt: { messageId: 'm1', state: 'delivered', queued: false },
+          receipt: {
+            messageId: 'm1', source: 't2', target: 't9', accepted: true,
+            timestamp: '2026-12-17T00:00:00.000Z', delivered: true, queued: false,
+            state: 'delivered', core: { observed: true, turn: 1, status: 'working', started: true },
+            journaled: true, journal: { outbox: true, inbox: true },
+          },
         },
       };
     },
@@ -97,6 +104,7 @@ test('hc_agents renew delegates to session-preserving resume and returns its rea
   assert.equal(result.details.first_message.receipt.messageId, 'm1');
   assert.equal(result.details.paneId, 't9');
   assert.equal(result.details.sessionRestored, true);
+  assertStructured(pi.tools.get('hc_agents')!, result);
 
   h.records.set('t3', { ...child, status: 'working' });
   await assert.rejects(
@@ -163,6 +171,7 @@ test('hc_agents stop interrupts/kills a child and rm kills then removes it', asy
   assert.equal(interrupted.details.outcome, 'stopped');
   assert.equal(interrupted.details.stopReason, 'stopped');
   assert.equal(interrupted.details.cost.available, false);
+  assertStructured(first.pi.tools.get('hc_agents')!, interrupted);
 
   const second = make();
   const removed = await second.pi.tools.get('hc_agents')!.execute!(
@@ -170,6 +179,7 @@ test('hc_agents stop interrupts/kills a child and rm kills then removes it', asy
   ) as { details: { removed: boolean; stopReason: string } };
   assert.equal(removed.details.removed, true);
   assert.equal(removed.details.stopReason, 'removed');
+  assertStructured(second.pi.tools.get('hc_agents')!, removed);
   assert.deepEqual(second.calls, ['kill:t3', 'rm:t3']);
 
   const third = make();
@@ -177,6 +187,7 @@ test('hc_agents stop interrupts/kills a child and rm kills then removes it', asy
     'tc', { action: 'stop', target: 't3', stop_action: 'kill' }, undefined, undefined, {},
   ) as { details: { action: string } };
   assert.equal(killed.details.action, 'kill');
+  assertStructured(third.pi.tools.get('hc_agents')!, killed);
   assert.deepEqual(third.calls, ['kill:t3']);
 });
 
@@ -214,6 +225,7 @@ test('hc_agents send uses hc terminal.send, reports parent deliveries, and notif
   assert.equal(delivered.details.target, 't1');
   assert.equal(delivered.details.sent, true);
   assert.equal(delivered.details.receipt.core.turn, 3);
+  assertStructured(pi.tools.get('hc_agents')!, delivered);
   assert.equal(sent[0]!.text, 'to parent', 'raw text goes through core; core adds <hc from>');
   assert.equal(reports, 1);
 
@@ -226,4 +238,52 @@ test('hc_agents send uses hc terminal.send, reports parent deliveries, and notif
   assert.match(sent.at(-1)!.text, /Automatic notice/);
   assert.equal(reports, 1, 'a failure notice is not a parent report');
   await assert.rejects(execute('tc', { action: 'send', message: '' }, undefined, undefined, {}) as Promise<unknown>, /message/i);
+});
+
+test('hc_agents inbox, ack and stats return structured content matching outputSchema', async (t) => {
+  const state = await mkdtemp(join(tmpdir(), 'pi-hc-agents-structured-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = state;
+  t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
+
+  const self = terminalInfo({ id: 't2', parent: 't1', status: 'working', statusApp: 'pi', labels: agentLabels(false) });
+  const parent = terminalInfo({ id: 't1', status: 'idle', statusApp: 'pi', labels: agentLabels(true) });
+  const child = terminalInfo({ id: 't3', parent: 't2', status: 'idle', statusApp: 'pi', labels: agentLabels(false) });
+  const terminals = [self, parent, child];
+  const client = fakeCore({
+    getTerminal: async (id) => terminals.find((terminal) => terminal.id === id) ?? null,
+    listTerminals: async (opts) => {
+      const values = opts?.labels
+        ? terminals.filter((terminal) => Object.entries(opts.labels!).every(([key, value]) => terminal.labels[key] === value))
+        : terminals;
+      return opts?.all ? values : values.filter((terminal) => terminal.state === 'live');
+    },
+  });
+  await deliverAgentMessage({ send: async () => ({ turn: 1, status: 'working', started: true }) }, 't1', 't2', 'hello from parent');
+
+  const pi = fakePi();
+  registerAgentsTool(pi as never, { client, env: { socketPath: '/tmp/hc.sock', terminalId: 't2' } });
+  const tool = pi.tools.get('hc_agents')!;
+  const execute = tool.execute!;
+
+  const inbox = await execute('tc', { action: 'inbox' }, undefined, undefined, {}) as {
+    details: { records: Array<{ messageId: string }>; unread: number };
+  };
+  assert.equal(inbox.details.unread, 1);
+  assertStructured(tool, inbox);
+
+  const acked = await execute('tc', { action: 'ack', message_id: inbox.details.records[0]!.messageId }, undefined, undefined, {}) as {
+    details: { acknowledged: boolean };
+  };
+  assert.equal(acked.details.acknowledged, true);
+  assertStructured(tool, acked);
+
+  const stats = await execute('tc', { action: 'stats', target: 't3' }, undefined, undefined, {}) as {
+    details: { agents: Array<{ target: string; stopReason: string; cost: { available: boolean } }> };
+  };
+  assert.equal(stats.details.agents[0]!.target, 't3');
+  assert.equal(stats.details.agents[0]!.stopReason, 'completed');
+  assert.equal(stats.details.agents[0]!.cost.available, false);
+  assertStructured(tool, stats);
 });

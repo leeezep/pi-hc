@@ -14,6 +14,7 @@ test('index outside a core terminal registers only ask_user_question and profile
   const pi = fakePi();
   await index(pi as never);
   assert.deepEqual([...pi.tools.keys()].sort(), ['ask_user_question']);
+  assert.ok(pi.tools.get('ask_user_question')!.outputSchema, 'ask_user_question declares outputSchema');
   assert.ok(pi.flags.has('pi-hc-agent-profile') || pi.listeners.get('session_start')!.length > 0);
   const ctx = {
     ui: { notify: (message: string, level?: string) => { notices.push({ message, level }); } },
@@ -47,6 +48,9 @@ test('index master and depth-1 workers register hc_agent; depth-2 leaves are rea
   const master = fakePi();
   await index(master as never);
   assert.deepEqual([...master.tools.keys()].sort(), ['ask_user_question', 'hc_agent', 'hc_agents']);
+  for (const name of ['ask_user_question', 'hc_agent', 'hc_agents']) {
+    assert.ok(master.tools.get(name)!.outputSchema, `${name} declares outputSchema`);
+  }
   await fire(master, 'session_start', { reason: 'startup' }, ctx);
   await fire(master, 'session_shutdown');
 
@@ -64,6 +68,7 @@ test('index master and depth-1 workers register hc_agent; depth-2 leaves are rea
   const leaf = fakePi();
   await index(leaf as never);
   assert.deepEqual([...leaf.tools.keys()].sort(), ['hc_agents']);
+  assert.ok(leaf.tools.get('hc_agents')!.outputSchema, 'hc_agents declares outputSchema');
 }));
 
 test('session id is never substituted for a JSONL session file', withCleanup(async (cleanup) => {

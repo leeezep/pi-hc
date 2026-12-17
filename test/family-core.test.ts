@@ -13,7 +13,7 @@ import {
 } from '../src/family-core.ts';
 import { createSpawner, terminalNameForTask } from '../src/subagent-spawn.ts';
 import { registerAgentsTool } from '../src/agents-tool.ts';
-import { fakeCore, fakePi, terminalInfo } from './test-utils.ts';
+import { assertStructured, fakeCore, fakePi, terminalInfo } from './test-utils.ts';
 
 test('agentLabels: every pi-hc Pi is an agent, only roots publish the peer label', () => {
   assert.deepEqual(agentLabels(true), { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE, [PEER_LABEL_KEY]: PEER_LABEL_VALUE });
@@ -167,6 +167,7 @@ test('hc_agents tool action list returns the local family view and honors includ
   };
   assert.deepEqual(live.details.children.map((t) => t.address), ['t2']);
   assert.deepEqual(live.details.peers, []);
+  assertStructured(pi.tools.get('hc_agents')!, live);
   assert.match(live.content[0]!.text, /"address": "t0"/);
   assert.deepEqual(listCalls[0], { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } });
 
@@ -174,6 +175,7 @@ test('hc_agents tool action list returns the local family view and honors includ
     details: { peers: Array<{ address: string }> };
   };
   assert.deepEqual(all.details.peers.map((t) => t.address), ['t9']);
+  assertStructured(pi.tools.get('hc_agents')!, all);
   assert.ok(listCalls.some((call) => {
     try {
       assert.deepEqual(call, { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE }, all: true });

@@ -1,7 +1,10 @@
 /** Shared fixtures: temp/env lifecycle, fake pi surface, fake core client, and terminal/watch stubs. */
+import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { TSchema } from 'typebox';
+import { Value } from 'typebox/value';
 import type { CoreClientLike, TerminalInfo, WorkerWatch } from '../src/core-client.ts';
 
 export interface CleanupContext {
@@ -76,9 +79,19 @@ export type ToolDef = {
   execute?: PiHandler;
   promptSnippet?: string;
   promptGuidelines?: string[];
+  outputSchema?: TSchema;
   prepareArguments?: (args: unknown) => Record<string, unknown>;
   [key: string]: unknown;
 };
+
+/** Verify a tool result exposes both views and that structuredContent matches its outputSchema. */
+export function assertStructured(tool: ToolDef, result: unknown): void {
+  assert.ok(tool.outputSchema, `${tool.name} declares outputSchema`);
+  const record = result as { details?: unknown; structuredContent?: unknown };
+  assert.notEqual(record.structuredContent, undefined, `${tool.name} returns structuredContent`);
+  assert.deepEqual(record.structuredContent, record.details, `${tool.name} structuredContent mirrors details`);
+  assert.equal(Value.Check(tool.outputSchema, record.structuredContent), true, `${tool.name} structuredContent matches outputSchema`);
+}
 type CommandDef = { handler?: PiHandler; [key: string]: unknown };
 type SentMessage = { msg: { customType?: string; content?: unknown; display?: boolean }; opts?: Record<string, unknown> };
 

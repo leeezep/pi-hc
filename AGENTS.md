@@ -18,6 +18,7 @@ Read `README.md`, `CHANGELOG.md`, `docs/INSTALL.md`, and `skills/pi-hc-dev/SKILL
 - `src/agents-widget.ts` is a static FleetView-style widget; keep the 10-line limit. Rows use fixed two-space column gaps padded by terminal display width (CJK counts as two columns) so model/status/task/activity/metrics align.
 - `src/i18n.ts` localizes worker activity phrases only (`PI_HC_LANG`, default Chinese). Tool names, descriptions, `promptGuidelines`, and schema descriptions stay in English.
 - `src/index.ts` is composition only; keep feature logic in focused modules and inject dependencies where tests need fakes.
+- Every registered pi-hc tool declares `outputSchema` and returns matching `structuredContent` (the same JSON payload as `details`, with an `action` discriminator for `hc_agents` and `hc_agent`); keep schemas in `src/output-schemas.ts` in sync with results.
 
 ## TypeScript and lint rules
 

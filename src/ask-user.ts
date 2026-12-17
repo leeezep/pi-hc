@@ -103,6 +103,7 @@ export type AskDetails = {
 export type AskToolResult = {
   content: Array<{ type: 'text'; text: string }>;
   details: AskDetails;
+  structuredContent: AskDetails;
   /** Set on failures so pi/UI do not count a rejected ask as a successful tool call. */
   isError?: boolean;
 };
@@ -133,9 +134,11 @@ function fail(text: string, code: string): { ok: false; result: AskToolResult } 
 }
 
 function errorResult(text: string, code: string): AskToolResult {
+  const details: AskDetails = { answers: [], cancelled: true, error: code };
   return {
     content: [{ type: 'text', text }],
-    details: { answers: [], cancelled: true, error: code },
+    details,
+    structuredContent: details,
     isError: true,
   };
 }
@@ -144,6 +147,7 @@ function okResult(details: AskDetails): AskToolResult {
   return {
     content: [{ type: 'text', text: formatAskContent(details) }],
     details,
+    structuredContent: details,
   };
 }
 

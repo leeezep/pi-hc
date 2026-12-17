@@ -4,6 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Value } from 'typebox/value';
 import { styledWidth } from '../src/ansi-text.ts';
 import {
   OTHER_ROW_LABEL, RECOMMENDED_SUFFIX, createDialogComponent, createDialogState, dialogFooter,
@@ -14,6 +15,7 @@ import {
   DECLINE_TEXT, formatAskContent, hasAskUi, noUiResult, optionLines, parseChoice,
   prepareAsk, prepareAskArguments, runAsk, type AskAnswer, type AskQuestion, type AskSpec, type AskUi,
 } from '../src/ask-user.ts';
+import { ASK_OUTPUT_SCHEMA } from '../src/output-schemas.ts';
 
 const plain: MinimalTheme = { fg: (_c, t) => t, bold: (t) => t };
 
@@ -433,6 +435,26 @@ test('formatAskContent: option / Other notes / empty multi / decline', () => {
   assert.match(formatted({ question: 'Which database?', kind: 'multi', answer: null, selected: ['Redis', 'Postgres'], customInput: 'and a sidecar' }),
     /"Which database\?"="Redis, Postgres" user notes: and a sidecar/);
   assert.equal(formatAskContent({ answers: [], cancelled: true }), DECLINE_TEXT);
+});
+
+test('ask results expose matching structuredContent for success and validation errors', async () => {
+  const ok = await runAsk({ mode: 'freeform', question: 'Q?' }, { input: async () => 'answer' });
+  assert.deepEqual(ok.structuredContent, ok.details);
+  assert.equal(Value.Check(ASK_OUTPUT_SCHEMA, ok.structuredContent), true);
+
+  const declined = await runAsk({ mode: 'freeform', question: 'Q?' }, { input: async () => undefined });
+  assert.deepEqual(declined.structuredContent, declined.details);
+  assert.equal(Value.Check(ASK_OUTPUT_SCHEMA, declined.structuredContent), true);
+
+  const failed = prepareAsk({ question: 'Q?', options: [{ label: 'only-one' }] });
+  assert.equal(failed.ok, false);
+  if (!failed.ok) {
+    assert.deepEqual(failed.result.structuredContent, failed.result.details);
+    assert.equal(Value.Check(ASK_OUTPUT_SCHEMA, failed.result.structuredContent), true);
+  }
+  const noUi = noUiResult();
+  assert.deepEqual(noUi.structuredContent, noUi.details);
+  assert.equal(Value.Check(ASK_OUTPUT_SCHEMA, noUi.structuredContent), true);
 });
 
 test('hasAskUi / noUiResult: a missing input is not a decline', () => {

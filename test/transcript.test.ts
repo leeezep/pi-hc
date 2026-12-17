@@ -14,7 +14,7 @@ import {
   readTranscript,
   sessionSlug,
 } from '../src/transcript-core.ts';
-import { fakeCore, fakePi, terminalInfo } from './test-utils.ts';
+import { assertStructured, fakeCore, fakePi, terminalInfo } from './test-utils.ts';
 
 function withRoot(t: { after(fn: () => void): void }): string {
   const root = mkdtempSync(join(tmpdir(), 'pi-hc-transcript-'));
@@ -175,6 +175,7 @@ test('hc_agents action read uses chunked file.read for transcript, screen, and a
   assert.equal(transcript.details.source, 'transcript');
   assert.equal(transcript.details.session_file, sessionFile);
   assert.deepEqual(transcript.details.messages, [{ role: 'assistant', text: 'found it' }]);
+  assertStructured(pi.tools.get('hc_agents')!, transcript);
   assert.deepEqual(fileReadCalls[0], { offset: 1, limit: 1 });
   assert.ok(fileReadCalls.some((call) => call.offset === 2), 'transcript tail requested through file.read offset');
 
@@ -186,12 +187,14 @@ test('hc_agents action read uses chunked file.read for transcript, screen, and a
   assert.equal(auto.details.text, 'visible screen text');
   assert.equal(auto.details.status, 'blocked');
   assert.match(auto.details.hint, /screen/);
+  assertStructured(pi.tools.get('hc_agents')!, auto);
 
   const screen = await execute('tc', { action: 'read', target: 't2', source: 'screen' }, undefined, undefined, {}) as {
     details: { source: string; text: string };
   };
   assert.equal(screen.details.source, 'screen');
   assert.equal(screen.details.text, 'visible screen text');
+  assertStructured(pi.tools.get('hc_agents')!, screen);
 
   await assert.rejects(
     execute('tc', { action: 'read', target: 't3', source: 'transcript' }, undefined, undefined, {}) as Promise<unknown>,
