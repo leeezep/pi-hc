@@ -174,5 +174,10 @@ test('agents tool action list returns the local family view and honors include_f
     details: { peers: Array<{ address: string }> };
   };
   assert.deepEqual(all.details.peers.map((t) => t.address), ['t9']);
-  assert.deepEqual(listCalls[1], { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE }, all: true });
+  assert.ok(listCalls.some((call) => {
+    try {
+      assert.deepEqual(call, { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE }, all: true });
+      return true;
+    } catch { return false; }
+  }), 'family query still uses agent labels + all; capacity adds a separate all-terminal query');
 });

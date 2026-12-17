@@ -85,6 +85,26 @@ export interface ReadBuffer {
 
 export type InterruptOutcome = 'stopped' | 'exited' | 'still_working' | 'unknown';
 
+/** Core receipt for text already pasted and submitted to the target PTY. */
+export interface SendResult {
+  turn: number;
+  status: string | null;
+  started: boolean | null;
+  wait?: WaitResult | null;
+}
+
+export interface WaitResult {
+  terminal: string;
+  ended: boolean;
+  reason: string;
+  turn: number;
+  children: WaitResult[];
+  status?: string | null;
+  exit_code?: number | null;
+  from?: string | null;
+  signal?: number | null;
+}
+
 export interface FileReadResult {
   text: string;
   first: number;
@@ -171,8 +191,10 @@ export interface CoreClientLike {
   getTerminal(id: string): Promise<TerminalInfo | null>;
   listTerminals(opts?: { labels?: Record<string, string>; all?: boolean }): Promise<TerminalInfo[]>;
   run(opts: RunOptions): Promise<TerminalInfo>;
-  /** Paste text and press Enter (core waits for ~3 s of human quiet). */
-  send(id: string, text: string, opts?: { force?: boolean; if?: 'idle' | 'working' }): Promise<void>;
+  /** Paste text and press Enter (core waits for ~3 s of human quiet). Void is tolerated for old test/adaptor clients. */
+  send(id: string, text: string, opts?: { force?: boolean; if?: 'idle' | 'working' }): Promise<SendResult | void>;
+  /** Native core wait; also wakes for a message to the caller. */
+  wait(id: string, opts?: { timeout?: number; children?: 'any' | 'all'; signal?: AbortSignal }): Promise<WaitResult>;
   keys(id: string, keys: readonly string[]): Promise<void>;
   interrupt(id: string): Promise<InterruptOutcome>;
   read(id: string, opts?: { lines?: number }): Promise<ReadBuffer>;
@@ -265,7 +287,10 @@ export class NoopCoreClient implements CoreClientLike {
   async getTerminal(): Promise<null> { return null; }
   async listTerminals(): Promise<TerminalInfo[]> { return []; }
   async run(): Promise<TerminalInfo> { throw new Error('subagents require running inside a herdr-core terminal'); }
-  async send(): Promise<void> {}
+  async send(): Promise<SendResult> { return { turn: 0, status: null, started: null }; }
+  async wait(id: string): Promise<WaitResult> {
+    return { terminal: id, ended: false, reason: 'unavailable', turn: 0, children: [] };
+  }
   async keys(): Promise<void> {}
   async interrupt(): Promise<InterruptOutcome> { return 'unknown'; }
   async read(): Promise<ReadBuffer> { return { text: '', complete: false }; }
@@ -560,7 +585,7 @@ export class CoreClient implements CoreClientLike {
   }
 
   /** One connection per request: write one line, read the first reply line, close. */
-  request(method: string, params: Record<string, unknown>, timeoutMs = 15_000): Promise<unknown> {
+  request(method: string, params: Record<string, unknown>, timeoutMs = 15_000, signal?: AbortSignal): Promise<unknown> {
     const id = this.nextId++;
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const sock = net.createConnection(this.env.socketPath);
@@ -571,10 +596,17 @@ export class CoreClient implements CoreClientLike {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', aborted);
       sock.destroy();
       settle();
     };
     const timer = setTimeout(() => finish(() => reject(new CoreTimeoutError(method))), timeoutMs);
+    const aborted = () => finish(() => reject(new Error(`hc ${method}: aborted`)));
+    if (signal?.aborted) {
+      aborted();
+    } else {
+      signal?.addEventListener('abort', aborted, { once: true });
+    }
     sock.on('connect', () => {
       sock.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n', (err) => {
         if (err) finish(() => reject(err));
@@ -670,14 +702,41 @@ export class CoreClient implements CoreClientLike {
     return decodeTerminal(await this.request('terminal.run', params));
   }
 
-  async send(id: string, text: string, opts: { force?: boolean; if?: 'idle' | 'working' } = {}): Promise<void> {
-    await this.request('terminal.send', {
+  async send(id: string, text: string, opts: { force?: boolean; if?: 'idle' | 'working' } = {}): Promise<SendResult> {
+    const result = (await this.request('terminal.send', {
       terminal: id,
       text,
       caller: this.env.terminalId,
       ...(opts.force ? { force: true } : {}),
       ...(opts.if ? { if: opts.if } : {}),
-    }, SEND_TIMEOUT_MS);
+    }, SEND_TIMEOUT_MS)) as Partial<SendResult> | null;
+    return {
+      turn: typeof result?.turn === 'number' ? result.turn : 0,
+      status: typeof result?.status === 'string' ? result.status : null,
+      started: typeof result?.started === 'boolean' ? result.started : null,
+      ...(result?.wait ? { wait: result.wait } : {}),
+    };
+  }
+
+  async wait(id: string, opts: { timeout?: number; children?: 'any' | 'all'; signal?: AbortSignal } = {}): Promise<WaitResult> {
+    const timeout = opts.timeout ?? 180;
+    const result = (await this.request('terminal.wait', {
+      terminal: id,
+      caller: this.env.terminalId,
+      timeout,
+      ...(opts.children ? { children: opts.children } : {}),
+    }, Math.max(15_000, (timeout + 15) * 1_000), opts.signal)) as Partial<WaitResult> | null;
+    return {
+      terminal: typeof result?.terminal === 'string' ? result.terminal : id,
+      ended: result?.ended === true,
+      reason: typeof result?.reason === 'string' ? result.reason : 'unknown',
+      turn: typeof result?.turn === 'number' ? result.turn : 0,
+      children: Array.isArray(result?.children) ? result.children : [],
+      ...(result?.status !== undefined ? { status: result.status } : {}),
+      ...(result?.exit_code !== undefined ? { exit_code: result.exit_code } : {}),
+      ...(result?.from !== undefined ? { from: result.from } : {}),
+      ...(result?.signal !== undefined ? { signal: result.signal } : {}),
+    };
   }
 
   async keys(id: string, keys: readonly string[]): Promise<void> {

@@ -81,7 +81,9 @@ test('subagent spawn: launches a core terminal with agent/task labels, waits for
   assert.equal(delegation.taskId, result.details.taskId);
   assert.equal(run.name, 'fix-bug');
   assert.equal(run.env!.PI_HC_CONTEXT_WINDOW, undefined);
-  assert.deepEqual(run.labels, { 'pihc.agent': '1', 'pihc.task': 'fix bug' });
+  assert.deepEqual(run.labels, {
+    'pihc.agent': '1', 'pihc.depth': '1', 'pihc.max-depth': '2', 'pihc.task': 'fix bug',
+  });
   assert.deepEqual(sendCalls, [{ target: 't2', text: 'do the thing' }], 'prompt goes through terminal.send, not a pipe');
   assert.equal(result.details.paneId, 't2');
   assert.equal(result.details.slug, 'fix-bug');
@@ -327,7 +329,7 @@ test('subagent spawn: profile validation runs before any terminal side effect; p
   assert.equal(launch.filePath, profileFile);
   assert.match(launch.digest, /^[a-f0-9]{64}$/);
   assert.equal(argv.includes('--no-context-files'), true);
-  assert.equal(argv[argv.indexOf('--tools') + 1], 'read,grep,agents');
+  assert.equal(argv[argv.indexOf('--tools') + 1], 'read,grep,agents,hc_agent');
   assert.match(result.content[0]!.text, /Agent: reviewer — Review changes\./);
   const history = readHistory(preferredHistoryFile(home.path, repo));
   assert.deepEqual(history.at(-1)!.agentProfile, launch);
@@ -452,7 +454,7 @@ test('subagent resume: restores profile args, resumes session, and refuses the m
   assert.equal(argv[argv.indexOf('--session') + 1], sessionFile);
   assert.deepEqual(JSON.parse(argv[argv.indexOf(`--${AGENT_PROFILE_FLAG}`) + 1]!), plan.launch);
   assert.equal(argv.includes('--no-context-files'), true);
-  assert.equal(argv[argv.indexOf('--tools') + 1], 'read,grep,agents');
+  assert.equal(argv[argv.indexOf('--tools') + 1], 'read,grep,agents,hc_agent');
   const rows = readHistory(historyFile);
   assert.equal(rows.at(-1)!.paneId, 't7');
   assert.equal(rows.at(-1)!.revivedFrom, 'old-pane');
@@ -482,3 +484,67 @@ test('subagent resume: restores profile args, resumes session, and refuses the m
 
 // Keep import used for label key check.
 import { AGENT_LABEL_KEY } from '../src/family-core.ts';
+
+test('subagent fork uses pi --fork with full-session lineage, limits, and no message slicing', async (t) => {
+  const { repo, base } = setup(t);
+  const source = join(repo, 'source.jsonl');
+  const childSession = join(repo, 'child.jsonl');
+  writeFileSync(source, '{"type":"session","id":"source"}\n');
+  const runs: Array<Parameters<CoreClientLike['run']>[0]> = [];
+  const client = fakeCore({
+    run: async (opts) => {
+      runs.push(opts);
+      return terminalInfo({ id: 't2', parent: 't0', labels: { ...opts.labels } });
+    },
+    getTerminal: async () => fakeChild({}, childSession),
+    send: async () => ({ turn: 1, status: 'submitted', started: true }),
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  registerSubagentTool(pi as never, {
+    client, env: base, extPath: '/ext.ts', getSessionId: () => 'master', getSessionFile: () => source,
+    readinessTimeoutMs: 500,
+  });
+  const result = await execute(pi, {
+    action: 'fork', description: 'forked investigation', prompt: 'continue', maxTurns: 4, maxSteps: 9,
+  }, { cwd: repo });
+  const argv = runs[0]!.argv!;
+  assert.equal(argv[argv.indexOf('--fork') + 1], source);
+  assert.equal(argv.includes('--session'), false);
+  assert.equal(runs[0]!.env!.PI_HC_MAX_TURNS, '4');
+  assert.equal(runs[0]!.env!.PI_HC_MAX_STEPS, '9');
+  assert.equal(result.details.forkedFrom, source);
+  assert.equal(result.details.maxTurns, 4);
+  assert.equal(result.details.readOnly, false);
+  assert.ok(result.details.receipt);
+  const rows = readHistory(preferredHistoryFile(process.env.PI_CODING_AGENT_DIR!, repo));
+  assert.equal(rows.at(-1)!.forkedFrom, source);
+  await assert.rejects(execute(pi, { action: 'fork', sessionFile: join(repo, 'missing.jsonl') }, { cwd: repo }), /existing Pi session file/);
+});
+
+test('subagent depth-2 and tree capacity reject before terminal.spawn with structured details', async (t) => {
+  const { repo, base } = setup(t);
+  let runs = 0;
+  const existing = terminalInfo({ id: 'resident', parent: 't0', status: 'done' });
+  const client = fakeCore({
+    listTerminals: async () => [terminalInfo({ id: 't0' }), existing],
+    run: async (opts) => { runs += 1; return terminalInfo({ id: 'new', labels: { ...opts.labels } }); },
+  });
+  const atCapacity = fakePi();
+  atCapacity.settings['pi-hc'] = { maxActiveSubagents: 1 };
+  registerSubagentTool(atCapacity as never, {
+    client, env: base, extPath: '/ext.ts', getSessionId: () => 'master',
+  });
+  const rejected = await execute(atCapacity, { action: 'spawn', description: 'x', prompt: 'x' }, { cwd: repo });
+  assert.equal(runs, 0);
+  assert.equal((rejected.details.error as { code: string }).code, 'ACTIVATION_LIMIT_REACHED');
+  assert.equal((rejected.details.capacity as { running: number }).running, 1);
+
+  const leaf = fakePi();
+  registerSubagentTool(leaf as never, {
+    client, env: base, extPath: '/ext.ts', getSessionId: () => 'master',
+    getAgentLaunch: () => ({ depth: 2, maxDepth: 2 }),
+  });
+  await assert.rejects(execute(leaf, { action: 'spawn', description: 'x', prompt: 'x' }, { cwd: repo }), /cannot spawn beyond maxDepth/);
+  assert.equal(runs, 0);
+});

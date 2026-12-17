@@ -43,12 +43,13 @@ Review the changes.
 
 test('piHcAgentTools keeps agents available in allowlist and modifier modes, respecting an explicit exclusion', () => {
   assert.deepEqual(piHcAgentTools([]), []);
-  assert.deepEqual(piHcAgentTools(['read', 'grep']), ['read', 'grep', 'agents']);
-  assert.deepEqual(piHcAgentTools(['read', 'agents']), ['read', 'agents']);
+  assert.deepEqual(piHcAgentTools(['read', 'grep']), ['read', 'grep', 'agents', 'hc_agent']);
+  assert.deepEqual(piHcAgentTools(['read', 'agents']), ['read', 'agents', 'hc_agent']);
   assert.deepEqual(piHcAgentTools(['read', '*']), ['read', '*']);
-  assert.deepEqual(piHcAgentTools(['+read', '-write']), ['+read', '-write', '+agents']);
-  assert.deepEqual(piHcAgentTools(['+read', '+agents']), ['+read', '+agents']);
-  assert.deepEqual(piHcAgentTools(['+read', '-agents']), ['+read', '-agents']);
+  assert.deepEqual(piHcAgentTools(['+read', '-write']), ['+read', '-write', '+agents', '+hc_agent']);
+  assert.deepEqual(piHcAgentTools(['+read', '+agents']), ['+read', '+agents', '+hc_agent']);
+  assert.deepEqual(piHcAgentTools(['+read', '-agents']), ['+read', '-agents', '+hc_agent']);
+  assert.deepEqual(piHcAgentTools(['+read', '-hc_agent']), ['+read', '-hc_agent', '+agents']);
 });
 
 test('selectProfileThinking validates a requested model suffix level against the profile and supports max', () => {
@@ -99,7 +100,7 @@ test('childProfileArgs marks every child with depth scope and carries profile id
   assert.equal(launch.maxDepth, 2, 'inherited limit caps the profile maxDepth');
   assert.deepEqual(launch.allowedAgents, ['reviewer'], 'inherited allowedAgents narrows the profile list');
   assert.equal(args.includes('--no-context-files'), true);
-  assert.equal(args[args.indexOf('--tools') + 1], 'read,grep,agents');
+  assert.equal(args[args.indexOf('--tools') + 1], 'read,grep,find,ls,agents');
   const loaded = await readLaunchedAgent(file, launch.digest);
   assert.equal(loaded.name, 'reviewer');
 
@@ -218,12 +219,12 @@ test('reviveProfileArgs restores tools/context flags from the persisted launch i
   const profile = parseAgentProfile(content, file);
   const plan = await planChildProfile(profile, { depth: 0 });
   assert.equal(plan.args.includes('--no-context-files'), true);
-  assert.equal(plan.args[plan.args.indexOf('--tools') + 1], 'read,grep,agents');
+  assert.equal(plan.args[plan.args.indexOf('--tools') + 1], 'read,grep,agents,hc_agent');
   const revived = await reviveProfileArgs(plan.launch);
   assert.equal(revived[0], `--${AGENT_PROFILE_FLAG}`);
   assert.deepEqual(JSON.parse(revived[1]!), plan.launch);
   assert.equal(revived.includes('--no-context-files'), true);
-  assert.equal(revived[revived.indexOf('--tools') + 1], 'read,grep,agents');
+  assert.equal(revived[revived.indexOf('--tools') + 1], 'read,grep,agents,hc_agent');
   assert.deepEqual(await reviveProfileArgs(undefined), []);
 
   writeFileSync(file, content.replace('Body.', 'Edited body.'));

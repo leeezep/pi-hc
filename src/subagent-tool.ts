@@ -34,7 +34,6 @@ import { platformPaths } from './platform-paths.ts';
 import { bareSessionId } from './session-utils.ts';
 import {
   allocateSubSlug,
-  buildLaunchLine,
   buildLaunchParts,
   createSpawner,
   isPathUnder,
@@ -49,6 +48,25 @@ import {
   type ThinkingLevel,
 } from './thinking.ts';
 import { toolError } from './tool-error.ts';
+import {
+  configuredMaxDepth,
+  DEPTH_LABEL_KEY,
+  DEPTH_ENV,
+  depthPolicy,
+  FORK_LABEL_KEY,
+  limitEnv,
+  MAX_DEPTH_ENV,
+  MAX_DEPTH_LABEL_KEY,
+  positiveLimit,
+} from './agent-policy.ts';
+import { deliverAgentMessage } from './message-journal.ts';
+import {
+  CapacityLimitError,
+  DEFAULT_MAX_ACTIVE_SUBAGENTS,
+  configuredMaxActiveSubagents,
+  reserveCapacity,
+  type CapacityReservation,
+} from './agent-capacity.ts';
 import {
   childSessionDir,
   SESSION_FILE_LABEL_KEY,
@@ -136,6 +154,10 @@ function historyRow(opts: {
   contextWindow?: number | null;
   model?: string | null;
   thinking?: ThinkingLevel | null;
+  maxTurns?: number | null;
+  maxSteps?: number | null;
+  forkedFrom?: string | null;
+  forkedFromTaskId?: string | null;
 }): HistoryEntry {
   return {
     taskId: opts.taskId,
@@ -153,6 +175,10 @@ function historyRow(opts: {
     ...(opts.contextWindow ? { contextWindow: opts.contextWindow } : {}),
     ...(opts.model ? { model: opts.model } : {}),
     ...(opts.thinking ? { thinking: opts.thinking } : {}),
+    ...(opts.maxTurns ? { maxTurns: opts.maxTurns } : {}),
+    ...(opts.maxSteps ? { maxSteps: opts.maxSteps } : {}),
+    ...(opts.forkedFrom ? { forkedFrom: opts.forkedFrom } : {}),
+    ...(opts.forkedFromTaskId ? { forkedFromTaskId: opts.forkedFromTaskId } : {}),
     status: opts.status ?? 'running',
     outcome: opts.outcome ?? null,
     createdAt: opts.createdAt,
@@ -167,15 +193,30 @@ export interface SubagentToolDeps {
   env: CoreEnv;
   extPath: string;
   getSessionId: () => string;
+  getSessionFile?: () => string | null;
   getAgentLaunch?: () => AgentScope | undefined;
   /** Readiness wait override for tests. */
   readinessTimeoutMs?: number;
 }
 
+export interface RenewedChildResult {
+  content: Array<{ type: 'text'; text: string }>;
+  details: Record<string, unknown>;
+}
+
+export interface SubagentToolRuntime {
+  renewChild(
+    terminal: import('./core-client.ts').TerminalInfo,
+    task: string,
+    limits: { maxTurns?: unknown; maxSteps?: unknown },
+    toolCtx?: unknown,
+  ): Promise<RenewedChildResult>;
+}
+
 export function registerSubagentTool(
   pi: Pick<ExtensionAPI, 'registerTool'> & { getSettings?: () => unknown },
   deps: SubagentToolDeps,
-): void {
+): SubagentToolRuntime {
   const { client, env } = deps;
   const spawner: Spawner = createSpawner({
     client,
@@ -193,6 +234,14 @@ export function registerSubagentTool(
     const description = String(params.description ?? 'hc-agent').trim() || 'hc-agent';
     const prompt = String(params.prompt ?? '').trim();
     if (!prompt) return toolError('Error: `prompt` must be a non-empty string');
+    let maxTurns: number | null = null;
+    let maxSteps: number | null = null;
+    try {
+      maxTurns = positiveLimit(params.maxTurns, 'maxTurns');
+      maxSteps = positiveLimit(params.maxSteps, 'maxSteps');
+    } catch (error) {
+      return toolError(`Error: ${(error as Error).message}`);
+    }
     const rawContextWindow = params.contextWindow;
     const contextWindow = rawContextWindow === undefined || rawContextWindow === null || rawContextWindow === ''
       ? null
@@ -214,10 +263,20 @@ export function registerSubagentTool(
       if (isThinkingLevel(level)) masterThinking = level;
     }
     const rawAgent = typeof params.agent === 'string' ? params.agent.trim() : '';
-    const scope = deps.getAgentLaunch?.() ?? { depth: 0 };
-    if (scope.maxDepth !== undefined && scope.depth > scope.maxDepth) {
-      return toolError('Error: this agent has reached its delegation depth limit.');
+    let fallbackMaxDepth: number;
+    let maxActive: number;
+    try {
+      fallbackMaxDepth = configuredMaxDepth(pi.getSettings?.());
+      maxActive = configuredMaxActiveSubagents(pi.getSettings?.());
+    } catch (error) {
+      return toolError(`Error: ${(error as Error).message}`);
     }
+    const scope = deps.getAgentLaunch?.() ?? { depth: 0 };
+    const policy = depthPolicy(scope, fallbackMaxDepth);
+    if (!policy.canSpawn) {
+      return toolError(`Error: delegation depth ${policy.depth} cannot spawn beyond maxDepth ${policy.maxDepth}.`);
+    }
+    const scoped = { ...scope, maxDepth: policy.maxDepth };
     if (scope.allowedAgents && (!rawAgent || !scope.allowedAgents.includes(rawAgent))) {
       return toolError(`Error: choose an allowed agent: ${scope.allowedAgents.join(', ') || '(none)'}.`);
     }
@@ -275,9 +334,9 @@ export function registerSubagentTool(
     let profileArgs: string[] = [];
     let agentProfile: AgentLaunch | undefined;
     try {
-      const plan = await planChildProfile(profile, scope);
+      const plan = await planChildProfile(profile, scoped);
       profileArgs = plan.args;
-      agentProfile = profile ? plan.launch : undefined;
+      agentProfile = plan.launch;
     } catch (error) {
       return toolError(`Error: ${(error as Error).message}`);
     }
@@ -303,11 +362,13 @@ export function registerSubagentTool(
     const parentSessionDir = (toolCtx as { sessionManager?: { getSessionDir?: () => string | undefined } } | undefined)
       ?.sessionManager?.getSessionDir?.() ?? '';
     const sessionDir = childSessionDir(parentSessionDir, masterCwd, cwd);
+    const forkFile = typeof params._forkFile === 'string' ? params._forkFile : null;
     const argv = [...buildLaunchParts({ nodePath: process.execPath, cliPath: process.argv[1] ?? '', extPath: deps.extPath }, {
       model,
       thinking,
       approve,
       sessionDir,
+      ...(forkFile ? { forkFile } : {}),
     }), ...profileArgs];
     const delegation = {
       parentPaneId: env.terminalId,
@@ -319,20 +380,33 @@ export function registerSubagentTool(
     const takenSlugs = new Set(history.map((row) => row.slug ?? '').filter(Boolean));
     const slug = allocateSubSlug(description, taskId, takenSlugs);
     let paneId = '';
+    let reservation: CapacityReservation | undefined;
     try {
+      reservation = await reserveCapacity(client, env.terminalId, maxActive, taskId);
       const spawned = await spawner.spawnWorker(
-        { desiredTab: tab, description },
+        {
+          desiredTab: tab,
+          description,
+          labels: {
+            [DEPTH_LABEL_KEY]: String(agentProfile?.depth ?? scope.depth + 1),
+            [MAX_DEPTH_LABEL_KEY]: String(agentProfile?.maxDepth ?? policy.maxDepth),
+            ...(forkFile ? { [FORK_LABEL_KEY]: bareSessionId(forkFile) } : {}),
+          },
+        },
         cwd,
         {
           PI_HC_SUBAGENT: '1',
+          [DEPTH_ENV]: String(agentProfile?.depth ?? scope.depth + 1),
+          [MAX_DEPTH_ENV]: String(agentProfile?.maxDepth ?? policy.maxDepth),
           ...(contextWindow !== null ? { [CONTEXT_WINDOW_ENV]: String(contextWindow) } : {}),
+          ...limitEnv(maxTurns, maxSteps),
           ...delegationEnv(delegation),
         },
         argv,
       );
       paneId = spawned.paneId;
       const terminal = await spawner.waitForSession(paneId);
-      await client.send(paneId, prompt);
+      const receipt = await deliverAgentMessage(client, env.terminalId, paneId, prompt);
       const sessionFile = terminal.labels[SESSION_FILE_LABEL_KEY] ?? null;
       writeHistoryRow(historyRow({
         taskId,
@@ -343,35 +417,59 @@ export function registerSubagentTool(
         cwd,
         description,
         sessionFile,
-        launchCommand: [buildLaunchLine(argv)],
+        launchCommand: [...argv],
         ...(agentProfile ? { agentProfile } : {}),
         contextWindow,
         model,
         thinking,
+        maxTurns,
+        maxSteps,
+        forkedFrom: forkFile,
+        forkedFromTaskId: typeof params._sourceTaskId === 'string' ? params._sourceTaskId : null,
         createdAt: Date.now(),
       }));
       const lines = [
         `started hc_agent worker ${subRef({ paneId, slug })} (task ${taskId})`,
-        `prompt sent through hc terminal.send; the worker reports back with agents action send`,
+        `prompt sent through hc terminal.send; receipt ${receipt.messageId} (${receipt.state}); the worker reports back with agents action send`,
         ...(profile ? [`Agent: ${profile.name}${profile.description ? ` — ${profile.description}` : ''}`] : []),
         ...(model || thinking ? [`model ${model ?? 'default'} · thinking ${thinking ?? 'default'}`] : []),
         ...(contextWindow !== null ? [`contextWindow ${contextWindow} tokens (override)`] : []),
+        ...(maxTurns !== null ? [`maxTurns ${maxTurns} (one-time notice; no kill)`] : []),
+        ...(maxSteps !== null ? [`maxSteps ${maxSteps} (one-time notice; no kill)`] : []),
+        ...(forkFile ? [`forked from ${forkFile}`] : []),
       ];
       return {
         content: [{ type: 'text', text: lines.join('\n') }],
-        details: { paneId, taskId, slug, description, sessionFile, contextWindow, model, thinking },
+        details: {
+          paneId, taskId, slug, description, sessionFile, contextWindow, model, thinking,
+          maxTurns, maxSteps, depth: agentProfile?.depth ?? scope.depth + 1,
+          readOnly: depthPolicy(agentProfile).readOnly,
+          receipt,
+          ...(forkFile ? { forkedFrom: forkFile } : {}),
+          capacity: { root: reservation.root, limit: maxActive },
+        },
       };
     } catch (error) {
       if (paneId) await cleanupPane(paneId);
+      if (error instanceof CapacityLimitError) {
+        return {
+          content: [{ type: 'text', text: `Error: ${error.code}: ${error.message}` }],
+          details: { error: { code: error.code, message: error.message }, capacity: error.snapshot },
+        };
+      }
       return toolError(`Error: failed to spawn hc_agent "${description}": ${(error as Error).message}`);
+    } finally {
+      reservation?.release();
     }
   }
 
   async function executeResume(params: Record<string, unknown>, toolCtx: unknown) {
     if (!client.available) return toolError('Error: hc_agent requires pi to run inside a herdr-core terminal.');
     let maxThinking: ThinkingLevel | null = null;
+    let maxActive = DEFAULT_MAX_ACTIVE_SUBAGENTS;
     try {
       maxThinking = maxThinkingFromSettings(pi.getSettings?.());
+      maxActive = configuredMaxActiveSubagents(pi.getSettings?.());
     } catch (error) {
       return toolError(`Error: ${(error as Error).message}`);
     }
@@ -394,12 +492,34 @@ export function registerSubagentTool(
         details: { paneId: existing.paneId, taskId, slug: latest.slug ?? null },
       };
     }
-    const launch = parseAgentLaunch(latest.agentProfile);
+    let launch = parseAgentLaunch(latest.agentProfile);
     let profileArgs: string[];
     try {
-      profileArgs = await reviveProfileArgs(launch);
+      if (launch) {
+        profileArgs = await reviveProfileArgs(launch);
+      } else {
+        const scope = deps.getAgentLaunch?.() ?? { depth: 0 };
+        const plan = await planChildProfile(undefined, {
+          ...scope,
+          maxDepth: scope.maxDepth ?? configuredMaxDepth(pi.getSettings?.()),
+        });
+        launch = plan.launch;
+        profileArgs = plan.args;
+      }
     } catch (error) {
       return toolError(`Error: failed to resume task "${taskId}": ${(error as Error).message}`);
+    }
+    let maxTurns: number | null;
+    let maxSteps: number | null;
+    try {
+      maxTurns = params.maxTurns !== undefined
+        ? positiveLimit(params.maxTurns, 'maxTurns')
+        : positiveLimit(latest.maxTurns, 'maxTurns');
+      maxSteps = params.maxSteps !== undefined
+        ? positiveLimit(params.maxSteps, 'maxSteps')
+        : positiveLimit(latest.maxSteps, 'maxSteps');
+    } catch (error) {
+      return toolError(`Error: ${(error as Error).message}`);
     }
     const storedModel = typeof latest.model === 'string' && latest.model.trim() ? latest.model : null;
     const storedThinking = isThinkingLevel(latest.thinking) ? latest.thinking : null;
@@ -427,13 +547,26 @@ export function registerSubagentTool(
       description: latest.description,
     };
     let paneId = '';
+    let reservation: CapacityReservation | undefined;
     try {
+      reservation = await reserveCapacity(client, env.terminalId, maxActive, taskId);
       const spawned = await spawner.spawnWorker(
-        { desiredTab: latest.tabName || null, description: latest.description },
+        {
+          desiredTab: latest.tabName || null,
+          description: latest.description,
+          labels: {
+            [DEPTH_LABEL_KEY]: String(launch?.depth ?? 1),
+            [MAX_DEPTH_LABEL_KEY]: String(launch?.maxDepth ?? configuredMaxDepth(pi.getSettings?.())),
+            ...(latest.forkedFrom ? { [FORK_LABEL_KEY]: bareSessionId(latest.forkedFrom) } : {}),
+          },
+        },
         latest.cwd,
         {
           PI_HC_SUBAGENT: '1',
+          [DEPTH_ENV]: String(launch?.depth ?? 1),
+          [MAX_DEPTH_ENV]: String(launch?.maxDepth ?? configuredMaxDepth(pi.getSettings?.())),
           ...(contextWindow !== null ? { [CONTEXT_WINDOW_ENV]: String(contextWindow) } : {}),
+          ...limitEnv(maxTurns, maxSteps),
           ...delegationEnv(delegation),
         },
         argv,
@@ -450,22 +583,98 @@ export function registerSubagentTool(
         cwd: latest.cwd,
         description: latest.description,
         sessionFile,
-        launchCommand: [buildLaunchLine(argv)],
+        launchCommand: [...argv],
         ...(launch ? { agentProfile: launch } : {}),
         contextWindow,
         model: storedModel,
         thinking: storedThinking,
+        maxTurns,
+        maxSteps,
+        forkedFrom: latest.forkedFrom,
+        forkedFromTaskId: latest.forkedFromTaskId,
         createdAt: Date.now(),
         revivedFrom: latest.paneId,
       }));
       return {
         content: [{ type: 'text', text: `resumed subagent ${subRef({ paneId, slug: latest.slug })} from task ${taskId} (${resumeFile ? 'session restored' : 'session file missing; fresh conversation'})${contextWindow !== null ? ` · contextWindow ${contextWindow} tokens` : ''}${storedThinking ? ` · thinking ${storedThinking}` : ''}${storedModel ? ` · model ${storedModel}` : ''}.` }],
-        details: { paneId, taskId, slug: latest.slug ?? null, contextWindow, model: storedModel, thinking: storedThinking },
+        details: {
+          paneId, taskId, slug: latest.slug ?? null, contextWindow, model: storedModel, thinking: storedThinking,
+          maxTurns, maxSteps, sessionFile, sessionRestored: resumeFile !== null,
+          depth: launch?.depth ?? 1,
+          readOnly: depthPolicy(launch).readOnly,
+          capacity: { root: reservation.root, limit: maxActive },
+        },
       };
     } catch (error) {
       if (paneId) await cleanupPane(paneId);
+      if (error instanceof CapacityLimitError) {
+        return {
+          content: [{ type: 'text', text: `Error: ${error.code}: ${error.message}` }],
+          details: { error: { code: error.code, message: error.message }, capacity: error.snapshot },
+        };
+      }
       return toolError(`Error: failed to resume task "${taskId}": ${(error as Error).message}`);
+    } finally {
+      reservation?.release();
     }
+  }
+
+  async function executeFork(params: Record<string, unknown>, toolCtx: unknown) {
+    const masterCwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
+    const target = typeof params.target === 'string' ? params.target.trim() : '';
+    const explicit = typeof params.sessionFile === 'string' ? params.sessionFile.trim() : '';
+    if (target && explicit) return toolError('Error: fork accepts only one of target and sessionFile.');
+    let source = explicit ? pathResolve(masterCwd, explicit) : null;
+    let sourceTaskId: string | null = null;
+    if (target) {
+      const family = await loadFamily(client, env, true);
+      if (!family.children.some((child) => child.address === target)) {
+        return toolError(`Error: ${target} is not a managed direct child.`);
+      }
+      const terminal = await client.getTerminal(target);
+      source = terminal?.labels[SESSION_FILE_LABEL_KEY] ?? null;
+      const rows = readHistoryTree(dirname(defaultAgentSessionsDir()));
+      sourceTaskId = rows.filter((row) => row.paneId === target).at(-1)?.taskId ?? null;
+    }
+    if (!source) source = deps.getSessionFile?.() ?? null;
+    if (!source || !existsSync(source)) {
+      return toolError('Error: fork requires an existing Pi session file from this session, a direct child, or sessionFile.');
+    }
+    const description = String(params.description ?? `fork ${bareSessionId(source)}`).trim();
+    const prompt = String(params.prompt ?? 'Continue from the forked conversation. Review its context, then report your findings and next steps to your parent.').trim();
+    return executeSpawn({
+      ...params,
+      action: 'spawn',
+      description,
+      prompt,
+      _forkFile: source,
+      ...(sourceTaskId ? { _sourceTaskId: sourceTaskId } : {}),
+    }, toolCtx);
+  }
+
+  async function renewChild(
+    oldTerminal: import('./core-client.ts').TerminalInfo,
+    task: string,
+    limits: { maxTurns?: unknown; maxSteps?: unknown },
+    toolCtx?: unknown,
+  ): Promise<RenewedChildResult> {
+    const rows = readHistoryTree(dirname(defaultAgentSessionsDir()));
+    const latest = rows.filter((row) => row.paneId === oldTerminal.id).at(-1);
+    if (!latest) return toolError(`Error: ${oldTerminal.id} has no pi-hc launch history; use hc_agent spawn instead.`);
+    await client.kill(oldTerminal.id);
+    await client.remove(oldTerminal.id);
+    const resumed = await executeResume({
+      taskId: latest.taskId,
+      ...(limits.maxTurns !== undefined ? { maxTurns: limits.maxTurns } : {}),
+      ...(limits.maxSteps !== undefined ? { maxSteps: limits.maxSteps } : {}),
+    }, toolCtx) as RenewedChildResult;
+    const paneId = String(resumed.details.paneId ?? '');
+    if (!paneId) return toolError('Error: resumed child did not report a terminal.');
+    const receipt = await deliverAgentMessage(client, env.terminalId, paneId, task);
+    return {
+      content: [{ type: 'text', text: `${resumed.content[0]?.text ?? 'resumed child'}\nnext task sent; receipt ${receipt.messageId} (${receipt.state})` }],
+      details: { ...resumed.details, receipt, previousPaneId: oldTerminal.id, renewed: true },
+    };
   }
 
   async function executeList() {
@@ -504,6 +713,7 @@ export function registerSubagentTool(
       action: Type.Optional(Type.Union([
         Type.Literal('spawn'),
         Type.Literal('resume'),
+        Type.Literal('fork'),
         Type.Literal('list'),
         Type.Literal('help'),
       ], { description: 'Default spawn' })),
@@ -515,9 +725,13 @@ export function registerSubagentTool(
       model: Type.Optional(Type.String({ description: '[spawn] Optional model id; defaults to this session\'s model or the profile model. Append a :level suffix (off/minimal/low/medium/high/xhigh/max) such as provider/model:high or :high to override the profile thinking default for this call.' })),
       contextWindow: Type.Optional(Type.Integer({
         minimum: 1,
-        description: '[spawn] Optional context window override in tokens for this hc_agent worker (persisted for resume)',
+        description: '[spawn/fork] Optional context window override in tokens for this hc_agent worker (persisted for resume)',
       })),
+      maxTurns: Type.Optional(Type.Integer({ minimum: 1, description: '[spawn/resume/fork] Report once when this many user turns is reached; never kill' })),
+      maxSteps: Type.Optional(Type.Integer({ minimum: 1, description: '[spawn/resume/fork] Report once when this many assistant toolCall blocks is reached; never kill' })),
       taskId: Type.Optional(Type.String({ description: '[resume] Task id (or unique prefix) from the history ledger' })),
+      target: Type.Optional(Type.String({ description: '[fork] Fork this managed direct child session instead of the current session' })),
+      sessionFile: Type.Optional(Type.String({ description: '[fork] Existing Pi JSONL session to fork (alternative to target)' })),
     }),
     prepareArguments: (args: unknown) => {
       const flat = flattenToolParams(args && typeof args === 'object' ? args as Record<string, unknown> : {}) ?? {};
@@ -529,9 +743,11 @@ export function registerSubagentTool(
       const action = typeof flat.action === 'string' && flat.action.trim() ? flat.action.trim() : 'spawn';
       if (action === 'spawn') return executeSpawn(flat, toolCtx);
       if (action === 'resume') return executeResume(flat, toolCtx);
+      if (action === 'fork') return executeFork(flat, toolCtx);
       if (action === 'list') return executeList();
       if (action === 'help') return { content: [{ type: 'text', text: SUBAGENT_MANUAL }], details: {} };
-      return toolError(`Error: unknown action "${action}" (valid: spawn, resume, list, help)`);
+      return toolError(`Error: unknown action "${action}" (valid: spawn, resume, fork, list, help)`);
     },
   });
+  return { renewChild };
 }

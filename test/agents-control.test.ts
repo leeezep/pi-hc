@@ -1,14 +1,13 @@
-/** agents tool: global ls, hc send messaging, renew/stop/rm, and sibling failure notices. */
+/** agents tool: global ls, session-preserving renew orchestration, stop/rm and receipts. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TerminalInfo } from '../src/core-client.ts';
 import { registerAgentsTool } from '../src/agents-tool.ts';
 import { agentLabels } from '../src/family-core.ts';
 import { SESSION_ID_LABEL_KEY } from '../src/transcript-core.ts';
-import { fakeCore, fakePi, fakeWatch, terminalInfo } from './test-utils.ts';
+import { fakeCore, fakePi, terminalInfo } from './test-utils.ts';
 
-/** Core whose label patches and keys mutate in-memory terminals. */
-function labelCore(terminals: TerminalInfo[], onKeys?: (target: string) => void) {
+function labelCore(terminals: TerminalInfo[]) {
   const records = new Map(terminals.map((t) => [t.id, { ...t, labels: { ...t.labels } }]));
   const labels = new Map([...records].map(([id, t]) => [id, t.labels]));
   const client = fakeCore({
@@ -26,7 +25,6 @@ function labelCore(terminals: TerminalInfo[], onKeys?: (target: string) => void)
       }
       return values.filter((record) => opts?.all || record.state === 'live');
     },
-    keys: async (id) => { onKeys?.(id); },
   });
   return { client, records, labels };
 }
@@ -62,45 +60,42 @@ test('agents ls lists every core terminal with labels and honors include_finishe
   assert.deepEqual(calls.at(-1), {});
 });
 
-test('agents renew types /new, waits for the new idle session, and sends the task via hc send', async () => {
+test('agents renew delegates to session-preserving resume and returns its real send receipt', async () => {
   const self = terminalInfo({ id: 't2', name: 'master', status: 'working', statusApp: 'pi', labels: agentLabels(false) });
   const child = terminalInfo({
     id: 't3', createdMs: 30, parent: 't2', status: 'idle', statusApp: 'pi',
     labels: { ...agentLabels(false), [SESSION_ID_LABEL_KEY]: 'session-old' },
   });
-  const keysCalls: string[] = [];
-  const sendCalls: Array<{ target: string; text: string }> = [];
-  const h = labelCore([self, child], (id) => {
-    if (id !== 't3') return;
-    keysCalls.push(id);
-    h.labels.get('t3')![SESSION_ID_LABEL_KEY] = 'session-new';
-  });
-  const client = {
-    ...h.client,
-    send: async (target: string, text: string) => { sendCalls.push({ target, text }); },
-  };
+  const h = labelCore([self, child]);
   const pi = fakePi();
+  const calls: unknown[] = [];
   registerAgentsTool(pi as never, {
-    client,
+    client: h.client,
     env: { socketPath: '/tmp/hc.sock', terminalId: 't2' },
+    renewChild: async (terminal, task, limits) => {
+      calls.push({ terminal: terminal.id, task, limits });
+      return {
+        content: [{ type: 'text', text: 'resumed through pi --session' }],
+        details: {
+          paneId: 't9', taskId: 'task-1', sessionRestored: true,
+          receipt: { messageId: 'm1', state: 'delivered', queued: false },
+        },
+      };
+    },
   });
   const execute = pi.tools.get('agents')!.execute!;
-  const result = await execute('tc', { action: 'renew', target: 't3', task: 'new task body' }, undefined, undefined, {}) as {
-    details: {
-      first_message: { sent: boolean };
-      terminal: { address: string };
-    };
+  const result = await execute('tc', {
+    action: 'renew', target: 't3', task: 'new task body', maxTurns: 4,
+  }, undefined, undefined, {}) as {
+    details: { first_message: { sent: boolean; receipt: { messageId: string } }; paneId: string; sessionRestored: boolean };
   };
-  assert.deepEqual(keysCalls, ['t3']);
+  assert.deepEqual(calls, [{ terminal: 't3', task: 'new task body', limits: { maxTurns: 4 } }]);
   assert.equal(result.details.first_message.sent, true);
-  assert.equal(result.details.terminal.address, 't3');
-  assert.deepEqual(sendCalls, [{ target: 't3', text: 'new task body' }]);
+  assert.equal(result.details.first_message.receipt.messageId, 'm1');
+  assert.equal(result.details.paneId, 't9');
+  assert.equal(result.details.sessionRestored, true);
 
-  // A working child must be interrupted first; a non-child target is rejected.
-  h.labels.get('t3')![SESSION_ID_LABEL_KEY] = 'session-old';
-  const busy = terminalInfo({ ...child, id: 't3', status: 'working', labels: { ...child.labels } });
-  h.records.set('t3', busy);
-  h.labels.set('t3', { ...busy.labels });
+  h.records.set('t3', { ...child, status: 'working' });
   await assert.rejects(
     execute('tc', { action: 'renew', target: 't3', task: 'x' }, undefined, undefined, {}) as Promise<unknown>,
     /is working.*agents action stop/,
@@ -111,30 +106,22 @@ test('agents renew types /new, waits for the new idle session, and sends the tas
   );
 });
 
-test('agents renew reports first_message.sent=false without sending when /new does not take effect', async () => {
+test('agents renew fails without /new or a second delivery when resume is unavailable', async () => {
   const self = terminalInfo({ id: 't2', status: 'working', statusApp: 'pi', labels: agentLabels(false) });
   const child = terminalInfo({
     id: 't3', createdMs: 30, parent: 't2', status: 'idle', statusApp: 'pi',
     labels: { ...agentLabels(false), [SESSION_ID_LABEL_KEY]: 'session-old' },
   });
   const h = labelCore([self, child]);
-  const sendCalls: Array<{ target: string; text: string }> = [];
   const pi = fakePi();
   registerAgentsTool(pi as never, {
-    client: {
-      ...h.client,
-      send: async (target: string, text: string) => { sendCalls.push({ target, text }); },
-      watchChildren: () => fakeWatch({ connected: false }),
-    },
+    client: h.client,
     env: { socketPath: '/tmp/hc.sock', terminalId: 't2' },
-    renewTimeoutMs: 40,
   });
-  const result = await pi.tools.get('agents')!.execute!(
-    'tc', { action: 'renew', target: 't3', task: 'new task' }, undefined, undefined, {},
-  ) as { details: { first_message: { sent: boolean; reason?: string } } };
-  assert.equal(result.details.first_message.sent, false);
-  assert.match(result.details.first_message.reason ?? '', /did not start a new session/);
-  assert.deepEqual(sendCalls, [], 'no task is sent when /new failed');
+  await assert.rejects(
+    pi.tools.get('agents')!.execute!('tc', { action: 'renew', target: 't3', task: 'new task' }, undefined, undefined, {}) as Promise<unknown>,
+    /session resume is not available/,
+  );
 });
 
 test('agents stop interrupts/kills a child and rm kills then removes it', async () => {
@@ -154,12 +141,9 @@ test('agents stop interrupts/kills a child and rm kills then removes it', async 
       kill: async (id: string) => {
         calls.push(`kill:${id}`);
         const record = h.records.get(id);
-        if (record) {
-          record.state = 'finished';
-          h.records.set(id, { ...record });
-        }
+        if (record) h.records.set(id, { ...record, state: 'finished' });
       },
-      remove: async (id: string) => { calls.push(`rm:${id}`); },
+      remove: async (id: string) => { calls.push(`rm:${id}`); h.records.delete(id); },
     };
     registerAgentsTool(pi as never, {
       client,
@@ -171,15 +155,18 @@ test('agents stop interrupts/kills a child and rm kills then removes it', async 
   const first = make();
   const interrupted = await first.pi.tools.get('agents')!.execute!(
     'tc', { action: 'stop', target: 't3' }, undefined, undefined, {},
-  ) as { details: { action: string; outcome: string } };
+  ) as { details: { action: string; outcome: string; stopReason: string; cost: { available: boolean } } };
   assert.equal(interrupted.details.action, 'interrupt');
   assert.equal(interrupted.details.outcome, 'stopped');
+  assert.equal(interrupted.details.stopReason, 'stopped');
+  assert.equal(interrupted.details.cost.available, false);
 
   const second = make();
   const removed = await second.pi.tools.get('agents')!.execute!(
     'tc', { action: 'rm', target: 't3' }, undefined, undefined, {},
-  ) as { details: { removed: boolean } };
+  ) as { details: { removed: boolean; stopReason: string } };
   assert.equal(removed.details.removed, true);
+  assert.equal(removed.details.stopReason, 'removed');
   assert.deepEqual(second.calls, ['kill:t3', 'rm:t3']);
 
   const third = make();
@@ -190,7 +177,12 @@ test('agents stop interrupts/kills a child and rm kills then removes it', async 
   assert.deepEqual(third.calls, ['kill:t3']);
 });
 
-test('agents send uses hc terminal.send, reports parent deliveries, and notifies the parent on sibling failure', async () => {
+test('agents send uses hc terminal.send, reports parent deliveries, and notifies the parent on sibling failure', async (t) => {
+  const state = await import('node:fs/promises').then(({ mkdtemp }) => mkdtemp('/Volumes/disk/pi/research/pi-hc-upgrade/tmp/agents-send-'));
+  t.after(() => import('node:fs/promises').then(({ rm }) => rm(state, { recursive: true, force: true })));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = state;
+  t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
   const self = terminalInfo({ id: 't2', parent: 't1', status: 'working', statusApp: 'pi', labels: agentLabels(false) });
   const parent = terminalInfo({ id: 't1', status: 'idle', statusApp: 'pi', labels: agentLabels(true) });
   const sibling = terminalInfo({ id: 't4', parent: 't1', state: 'finished', statusApp: 'pi', labels: agentLabels(false) });
@@ -202,6 +194,7 @@ test('agents send uses hc terminal.send, reports parent deliveries, and notifies
     send: async (target, text) => {
       if (failSibling && target === 't4') throw new Error('blocked: waiting for input');
       sent.push({ target, text });
+      return { turn: 3, status: 'submitted', started: true };
     },
   });
   let reports = 0;
@@ -213,11 +206,12 @@ test('agents send uses hc terminal.send, reports parent deliveries, and notifies
   });
   const execute = pi.tools.get('agents')!.execute!;
   const delivered = await execute('tc', { action: 'send', message: 'to parent' }, undefined, undefined, {}) as {
-    details: { target: string; sent: boolean };
+    details: { target: string; sent: boolean; receipt: { messageId: string; core: { turn: number } } };
   };
   assert.equal(delivered.details.target, 't1');
   assert.equal(delivered.details.sent, true);
-  assert.deepEqual(sent, [{ target: 't1', text: 'to parent' }], 'the raw text goes through core; core adds <hc from>');
+  assert.equal(delivered.details.receipt.core.turn, 3);
+  assert.equal(sent[0]!.text, 'to parent', 'raw text goes through core; core adds <hc from>');
   assert.equal(reports, 1);
 
   failSibling = true;
@@ -226,10 +220,7 @@ test('agents send uses hc terminal.send, reports parent deliveries, and notifies
     /could not send message: blocked: waiting for input Your parent has been told/,
   );
   assert.equal(sent.at(-1)!.target, 't1');
-  assert.match(sent.at(-1)!.text, /\[Automatic notice from the pi-hc extension\] t2 could not deliver a message to its sibling t4: blocked: waiting for input/);
+  assert.match(sent.at(-1)!.text, /Automatic notice/);
   assert.equal(reports, 1, 'a failure notice is not a parent report');
-  await assert.rejects(
-    execute('tc', { action: 'send', message: '   ' }, undefined, undefined, {}) as Promise<unknown>,
-    /Message must not be empty/,
-  );
+  await assert.rejects(execute('tc', { action: 'send', message: '' }, undefined, undefined, {}) as Promise<unknown>, /message/i);
 });

@@ -48,6 +48,12 @@ export interface HistoryEntry {
   /** Model/thinking chosen at spawn; restored on resume when the session file is missing. */
   model?: string;
   thinking?: ThinkingLevel;
+  /** Non-terminating run limits; the worker reports once when either is reached. */
+  maxTurns?: number;
+  maxSteps?: number;
+  /** Full-session fork lineage (the new Pi header also records parentSession). */
+  forkedFrom?: string;
+  forkedFromTaskId?: string;
   status: 'running' | 'settled' | 'consumed' | 'closed';
   outcome?: string | null;
   createdAt: number;

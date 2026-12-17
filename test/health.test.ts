@@ -73,12 +73,13 @@ test('health sends error, silent_done and blocked dialog notices to the local pa
   await fire(pi, 'agent_end', { messages: [{ role: 'assistant', stopReason: 'stop', content: [] }] });
   await fire(pi, 'agent_settled', { aborted: true });
   await flush();
-  assert.equal(sent.length, 3, 'aborted runs do not report');
+  assert.equal(sent.length, 4, 'aborted runs report stopReason=aborted');
+  assert.match(sent.at(-1)!.text, /aborted/);
 
   await fire(pi, 'ui_prompt_start', { kind: 'confirm', title: 'Allow tool?' });
   await flush();
-  assert.equal(sent.length, 4);
-  assert.match(sent[3]!.text, /is blocked on a confirm dialog: Allow tool\?/);
+  assert.equal(sent.length, 5);
+  assert.match(sent[4]!.text, /is blocked on a confirm dialog: Allow tool\?/);
 });
 
 test('health does not report without a parent or into a non-agent parent terminal', async () => {

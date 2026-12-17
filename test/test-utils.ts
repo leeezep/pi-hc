@@ -232,6 +232,7 @@ export function fakeCore(over: Partial<CoreClientLike> = {}): CoreClientLike {
     listTerminals: async () => [],
     run: async (opts) => terminalInfo({ id: 't2', cwd: opts.cwd ?? '/test/cwd', labels: { ...opts.labels } }),
     send: noop,
+    wait: async (id) => ({ terminal: id, ended: true, reason: 'status', turn: 0, children: [] }),
     keys: noop,
     interrupt: async () => 'unknown',
     read: async () => ({ text: '', complete: true }),

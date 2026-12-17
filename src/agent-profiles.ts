@@ -19,6 +19,7 @@ import {
   type DelegationScope,
 } from '@johnnywu/pi-agent-profiles';
 import { isThinkingLevel, type ThinkingLevel } from './thinking.ts';
+import { READ_ONLY_TOOLS } from './agent-policy.ts';
 
 export const AGENT_PROFILE_FLAG = 'pi-hc-agent-profile';
 
@@ -129,7 +130,7 @@ function wildcardMatch(pattern: string, value: string): boolean {
   return new RegExp(`^${escaped}$`).test(value);
 }
 
-/** Translate profile tools for a pi-hc child: keep reporting/coordination (`agents`) available. */
+/** Translate profile tools: keep coordination and (except at the leaf) nested spawning available. */
 export function piHcAgentTools(entries: readonly string[]): string[] {
   if (entries.length === 0) return [];
   const tools = [...entries];
@@ -137,8 +138,10 @@ export function piHcAgentTools(entries: readonly string[]): string[] {
   const exact = (name: string): boolean => entries.includes(name);
   if (modifierMode) {
     if (!exact('+agents') && !exact('-agents')) tools.push('+agents');
-  } else if (!entries.some((entry) => entry === 'agents' || (entry.includes('*') && wildcardMatch(entry, 'agents')))) {
-    tools.push('agents');
+    if (!exact('+hc_agent') && !exact('-hc_agent')) tools.push('+hc_agent');
+  } else {
+    if (!entries.some((entry) => entry === 'agents' || (entry.includes('*') && wildcardMatch(entry, 'agents')))) tools.push('agents');
+    if (!entries.some((entry) => entry === 'hc_agent' || (entry.includes('*') && wildcardMatch(entry, 'hc_agent')))) tools.push('hc_agent');
   }
   return tools;
 }
@@ -146,7 +149,9 @@ export function piHcAgentTools(entries: readonly string[]): string[] {
 function profileArgsFor(profile: AgentProfile | undefined, launch: AgentLaunch): string[] {
   const args = [`--${AGENT_PROFILE_FLAG}`, JSON.stringify(launch)];
   if (profile?.systemPromptMode === 'replace-all') args.push('--no-context-files');
-  if (profile?.tools?.length) args.push('--tools', piHcAgentTools(profile.tools).join(','));
+  const readOnly = launch.maxDepth !== undefined && launch.maxDepth >= 0 && launch.depth >= launch.maxDepth;
+  if (readOnly) args.push('--tools', READ_ONLY_TOOLS.join(','));
+  else if (profile?.tools?.length) args.push('--tools', piHcAgentTools(profile.tools).join(','));
   return args;
 }
 

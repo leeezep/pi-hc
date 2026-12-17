@@ -24,6 +24,7 @@ export interface AgentMetrics {
   contextPercent: number | null;
   usage: AgentTokenUsage;
   cacheHitRate: number | null;
+  cost?: number | null;
 }
 
 export interface MetricsTarget {
@@ -37,6 +38,7 @@ export interface MetricsTarget {
 
 interface NormalizedUsage extends AgentTokenUsage {
   totalTokens: number;
+  cost: number | null;
 }
 
 interface RawEntry {
@@ -70,6 +72,8 @@ interface SessionState {
   entries: Map<string, MetricEntry>;
   leafId: string | null;
   usage: AgentTokenUsage;
+  cost: number;
+  hasCost: boolean;
   turns: number;
   steps: number;
   cacheHitRate: number | null;
@@ -108,14 +112,20 @@ function normalizeUsage(raw: unknown): NormalizedUsage | null {
   const cacheWrite = finiteCount(record.cacheWrite);
   const totalTokens = finiteCount(record.totalTokens) || input + output + cacheRead + cacheWrite;
   if (totalTokens === 0) return null;
-  return { input, output, cacheRead, cacheWrite, totalTokens };
+  const rawCost = asRecord(record.cost)?.total;
+  const cost = typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : null;
+  return { input, output, cacheRead, cacheWrite, totalTokens, cost };
 }
 
-function addUsage(totals: AgentTokenUsage, usage: AgentTokenUsage): void {
-  totals.input += usage.input;
-  totals.output += usage.output;
-  totals.cacheRead += usage.cacheRead;
-  totals.cacheWrite += usage.cacheWrite;
+function addUsage(state: SessionState, usage: NormalizedUsage): void {
+  state.usage.input += usage.input;
+  state.usage.output += usage.output;
+  state.usage.cacheRead += usage.cacheRead;
+  state.usage.cacheWrite += usage.cacheWrite;
+  if (usage.cost !== null) {
+    state.cost += usage.cost;
+    state.hasCost = true;
+  }
 }
 
 function usageTotal(usage: NormalizedUsage): number {
@@ -197,6 +207,8 @@ function createState(): SessionState {
     entries: new Map(),
     leafId: null,
     usage: { ...EMPTY_USAGE },
+    cost: 0,
+    hasCost: false,
     turns: 0,
     steps: 0,
     cacheHitRate: null,
@@ -209,6 +221,8 @@ function resetState(state: SessionState): void {
   state.entries.clear();
   state.leafId = null;
   state.usage = { ...EMPTY_USAGE };
+  state.cost = 0;
+  state.hasCost = false;
   state.turns = 0;
   state.steps = 0;
   state.cacheHitRate = null;
@@ -222,7 +236,7 @@ function applyEntry(state: SessionState, raw: RawEntry): void {
   const messageUsage = normalizeUsage(message?.usage);
 
   if (type === 'usage' || type === 'compaction' || type === 'branch_summary') {
-    if (entryUsage) addUsage(state.usage, entryUsage);
+    if (entryUsage) addUsage(state, entryUsage);
   }
   if (type === 'message') {
     if (role === 'user') state.turns += 1;
@@ -230,13 +244,13 @@ function applyEntry(state: SessionState, raw: RawEntry): void {
       state.steps += countToolCalls(message);
       const usage = messageUsage ?? entryUsage;
       if (usage) {
-        addUsage(state.usage, usage);
+        addUsage(state, usage);
         const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
         state.cacheHitRate = prompt > 0 ? (usage.cacheRead / prompt) * 100 : null;
       }
     } else if (role === 'toolResult') {
       const usage = messageUsage ?? entryUsage;
-      if (usage) addUsage(state.usage, usage);
+      if (usage) addUsage(state, usage);
     }
   }
 
@@ -364,6 +378,7 @@ function computeMetrics(
     contextPercent,
     usage: { ...state.usage },
     cacheHitRate: state.cacheHitRate,
+    cost: state.hasCost ? state.cost : null,
   };
 }
 
@@ -455,6 +470,7 @@ export function baseAgentMetrics(target: MetricsTarget): AgentMetrics {
     contextPercent: null,
     usage: { ...EMPTY_USAGE },
     cacheHitRate: null,
+    cost: null,
   };
 }
 

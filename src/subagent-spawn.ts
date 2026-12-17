@@ -24,7 +24,7 @@ export function splitModelRef(ref: string): { provider: string | null; model: st
 
 export function buildLaunchParts(
   runtime: SpawnRuntime,
-  opts: { resumeFile?: string | null; model?: string | null; thinking?: string | null; approve?: boolean; sessionDir?: string | null } = {},
+  opts: { resumeFile?: string | null; forkFile?: string | null; model?: string | null; thinking?: string | null; approve?: boolean; sessionDir?: string | null } = {},
   env: { PI_HC_TUI?: string | undefined } = process.env,
 ): string[] {
   const parts = [runtime.nodePath, runtime.cliPath];
@@ -37,7 +37,9 @@ export function buildLaunchParts(
     parts.push('--model', model);
   }
   if (opts.thinking) parts.push('--thinking', opts.thinking);
+  if (opts.resumeFile && opts.forkFile) throw new Error('--session and --fork are mutually exclusive');
   if (opts.resumeFile) parts.push('--session', opts.resumeFile);
+  if (opts.forkFile) parts.push('--fork', opts.forkFile);
   if (opts.sessionDir) parts.push('--session-dir', opts.sessionDir);
   return parts;
 }
@@ -164,6 +166,7 @@ export interface SpawnerDeps {
 export interface SpawnPlacement {
   desiredTab?: string | null;
   description?: string;
+  labels?: Record<string, string>;
 }
 
 export interface SpawnedWorker {
@@ -200,6 +203,7 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
       labels: {
         ...(plan.tabId ? { ...placementLabels, 'herdr.tab': plan.tabId } : placementLabels),
         [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
+        ...(placement.labels ?? {}),
         ...(placement.description ? { [TASK_LABEL_KEY]: taskLabel(placement.description) } : {}),
       },
     };

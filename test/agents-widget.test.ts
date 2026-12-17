@@ -52,19 +52,19 @@ const metrics = (over: Partial<AgentMetrics> = {}): AgentMetrics => ({
   ...over,
 });
 
-test('formatAgentWidgetLines: FleetView-style summary and static rows, model suffix, max lines and hidden when empty', () => {
+test('formatAgentWidgetLines: FleetView-style summary and aligned static rows, model suffix, max lines and hidden when empty', () => {
   assert.equal(formatAgentWidgetLines([]), undefined);
   assert.deepEqual(formatAgentWidgetLines([child()], undefined, now), [
     '  1 active agent · 1 subagent',
-    '    t2 · working · fix bug · 1m05s · 0 turns · 0 steps',
+    '    t2  working  fix bug  1m05s  0 turns  0 steps',
   ]);
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: null, task: null, name: 'worker-1', createdMs: null, turn: 3 })], undefined, now),
-    ['  1 active agent · 1 subagent', '    t2 · unknown · worker-1 · 3 turns · 0 steps'],
+    ['  1 active agent · 1 subagent', '    t2  unknown  worker-1  3 turns  0 steps'],
   );
   assert.deepEqual(
     formatAgentWidgetLines([child()], new Map<string, AgentMetrics>([['t2', metrics({ steps: 1 })]]), now),
-    ['  1 active agent · 1 subagent', '    t2 · working · fix bug · 1m05s · 0 turns · 1 step'],
+    ['  1 active agent · 1 subagent', '    t2  working  fix bug  1m05s  0 turns  1 step'],
   );
 
   const full = new Map<string, AgentMetrics>([[
@@ -85,14 +85,14 @@ test('formatAgentWidgetLines: FleetView-style summary and static rows, model suf
     formatAgentWidgetLines([child({ createdMs: created + 55_000, activity: '正在读取 package.json' })], full, created + 175_000),
     [
       '  1 active agent · 1 subagent',
-      '    t2 · working · fix bug · 正在读取 package.json · 2m00s · 7 turns · 12 steps · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
+      '    t2  working  auto/deepseek-v4.1-flash  fix bug  正在读取 package.json  2m00s  7 turns  12 steps  ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
     ],
   );
 
   // Completion freezes elapsed at the status change instead of counting idle time.
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: 'done', statusMs: created + 120_000 })], undefined, created + 600_000),
-    ['  0 active agents · 1 subagent', '    t2 · done · fix bug · 2m00s · 0 turns · 0 steps'],
+    ['  0 active agents · 1 subagent', '    t2  done  fix bug  2m00s  0 turns  0 steps'],
   );
   assert.deepEqual(
     formatAgentWidgetLines(
@@ -100,14 +100,30 @@ test('formatAgentWidgetLines: FleetView-style summary and static rows, model suf
       undefined,
       created + 600_000,
     ),
-    ['  0 active agents · 1 subagent', '    t2 · done · fix bug · 30s · 0 turns · 0 steps'],
+    ['  0 active agents · 1 subagent', '    t2  done  fix bug  30s  0 turns  0 steps'],
   );
 
   const many = Array.from({ length: 11 }, (_, index) => child({ address: `t${index + 2}` }));
   const lines = formatAgentWidgetLines(many, undefined, now)!;
   assert.equal(lines.length, 10);
   assert.equal(lines.at(-1), '  … +3 more');
-  assert.equal(lines.filter((line) => /^    t\d+ · /.test(line)).length, 8);
+  assert.equal(lines.filter((line) => /^    t\d+  /.test(line)).length, 8);
+});
+
+test('formatAgentWidgetLines: fixed two-space column gaps align rows including CJK display widths', () => {
+  const rows = [
+    child({ address: 't2', status: 'done', task: 'short', activity: null }),
+    child({ address: 't100', status: 'working', task: 'longer-task', activity: '正在思考' }),
+  ];
+  const byAddress = new Map<string, AgentMetrics>([
+    ['t2', metrics({ model: 'auto/deepseek-v4.1-flash', turns: 1, steps: 2 })],
+    ['t100', metrics({ model: 'kimi3.1pro', turns: 12, steps: 345 })],
+  ]);
+  assert.deepEqual(formatAgentWidgetLines(rows, byAddress, now), [
+    '  1 active agent · 2 subagents',
+    '    t2    done     auto/deepseek-v4.1-flash  short                  1m05s  1 turn    2 steps',
+    '    t100  working  kimi3.1pro                longer-task  正在思考  1m05s  12 turns  345 steps',
+  ]);
 });
 
 test('loadLiveChildren: only live direct children carrying the pihc.agent label, with session metrics fields', async () => {
@@ -212,7 +228,7 @@ test('registerAgentsWidget renders session metrics aboveEditor by default, hides
   assert.equal(widgets.at(-1)?.placement, 'aboveEditor');
   assert.deepEqual(widgets.at(-1)?.content, [
     '  1 active agent · 1 subagent',
-    '    t2 · working · task one · 正在读取 package.json · 1m05s · 1 turn · 0 steps · ↑1.0k ↓100 R99k CH99.0% 39.1%/256k (auto)',
+    '    t2  working  auto/deepseek-v4.1-flash  task one  正在读取 package.json  1m05s  1 turn  0 steps  ↑1.0k ↓100 R99k CH99.0% 39.1%/256k (auto)',
   ]);
   assert.ok(fileReadCalls.every((call) => call.offset !== undefined && call.limit !== undefined));
   assert.ok(fileReadCalls.every((call) => call.limit !== undefined && call.limit <= 401));
@@ -230,7 +246,7 @@ test('registerAgentsWidget renders session metrics aboveEditor by default, hides
   await runtime.refresh();
   assert.deepEqual(widgets.at(-1)?.content, [
     '  0 active agents · 1 subagent',
-    '    t3 · idle · 5s · 0 turns · 0 steps',
+    '    t3  idle  5s  0 turns  0 steps',
   ]);
 
   await fire(pi, 'session_shutdown');

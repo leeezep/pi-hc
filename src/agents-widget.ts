@@ -70,6 +70,41 @@ function isActiveChild(child: LiveChild): boolean {
   return child.status !== 'done' && child.status !== 'idle' && child.status !== 'error';
 }
 
+/** Terminal display width: CJK/emoji count as two columns, combining marks as zero. */
+function codePointWidth(cp: number): number {
+  if (cp === 0) return 0;
+  if (cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0;
+  if (
+    (cp >= 0x1100 && cp <= 0x115f)
+    || cp === 0x2329 || cp === 0x232a
+    || (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f)
+    || (cp >= 0xac00 && cp <= 0xd7a3)
+    || (cp >= 0xf900 && cp <= 0xfaff)
+    || (cp >= 0xfe10 && cp <= 0xfe19)
+    || (cp >= 0xfe30 && cp <= 0xfe6f)
+    || (cp >= 0xff00 && cp <= 0xff60)
+    || (cp >= 0xffe0 && cp <= 0xffe6)
+    || (cp >= 0x1f300 && cp <= 0x1f64f)
+    || (cp >= 0x1f900 && cp <= 0x1f9ff)
+    || (cp >= 0x20000 && cp <= 0x3fffd)
+  ) return 2;
+  return 1;
+}
+
+function displayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (/\p{Mark}/u.test(ch) || cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)) continue;
+    width += codePointWidth(cp);
+  }
+  return width;
+}
+
+function padEndDisplay(text: string, width: number): string {
+  return text + ' '.repeat(Math.max(0, width - displayWidth(text)));
+}
+
 /** FleetView-style static lines; undefined hides the widget when no child is alive. */
 export function formatAgentWidgetLines(
   children: readonly LiveChild[],
@@ -84,7 +119,9 @@ export function formatAgentWidgetLines(
   const lines: string[] = [
     `  ${active} active ${active === 1 ? 'agent' : 'agents'} · ${children.length} ${children.length === 1 ? 'subagent' : 'subagents'}`,
   ];
-  for (const child of shown) {
+
+  // Fixed-width columns keep rows comparable even when names/activities use CJK text.
+  const rows = shown.map((child) => {
     const status = child.status ?? (child.state === 'finished' ? 'finished' : 'unknown');
     const detail = child.task || child.name || '';
     const activity = child.activity?.trim() || '';
@@ -92,16 +129,34 @@ export function formatAgentWidgetLines(
     const elapsed = metrics.createdAtMs !== null
       ? formatElapsed(Math.max(0, elapsedEndMs(child, nowMs) - metrics.createdAtMs))
       : null;
-
-    const details: string[] = [];
-    if (elapsed !== null) details.push(elapsed);
-    details.push(`${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`);
-    details.push(`${metrics.steps} ${metrics.steps === 1 ? 'step' : 'steps'}`);
-    const stats = formatAgentTokenStats(metrics);
-    if (stats) details.push(stats);
-
-    const left = [child.address, status, detail, activity].filter(Boolean).join(' · ');
-    lines.push(`    ${left} · ${details.join(' · ')}`);
+    return [
+      child.address,
+      status,
+      metrics.model ?? '',
+      detail,
+      activity,
+      elapsed ?? '',
+      `${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`,
+      `${metrics.steps} ${metrics.steps === 1 ? 'step' : 'steps'}`,
+      formatAgentTokenStats(metrics) ?? '',
+    ];
+  });
+  const columnCount = rows[0]?.length ?? 0;
+  const widths = Array.from({ length: columnCount }, () => 0);
+  for (const row of rows) {
+    for (let index = 0; index < columnCount; index += 1) {
+      widths[index] = Math.max(widths[index] ?? 0, displayWidth(row[index] ?? ''));
+    }
+  }
+  const leadingColumns = Array.from({ length: Math.max(0, columnCount - 1) }, (_, index) => index)
+    .filter((index) => (widths[index] ?? 0) > 0);
+  const statsColumn = columnCount - 1;
+  const hasStats = rows.some((row) => (row[statsColumn] ?? '') !== '');
+  for (const row of rows) {
+    const cells = leadingColumns.map((index) => padEndDisplay(row[index] ?? '', widths[index] ?? 0));
+    const stats = hasStats ? row[statsColumn] ?? '' : '';
+    if (stats) cells.push(stats);
+    lines.push(`    ${cells.join('  ').trimEnd()}`);
   }
   if (children.length > shown.length) {
     lines.push(`  … +${children.length - shown.length} more`);

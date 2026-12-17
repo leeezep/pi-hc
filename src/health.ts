@@ -5,8 +5,10 @@
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { CoreClientLike, CoreEnv } from './core-client.ts';
+import { deliverAgentMessage } from './message-journal.ts';
 import { AGENT_LABEL_KEY, AGENT_LABEL_VALUE } from './family-core.ts';
 import { validateAgentMessage } from './message-core.ts';
+import { agentStatusDetails, formatAgentCostStats, type AgentStopReason } from './agent-status.ts';
 
 const MAX_ERROR_LENGTH = 2_000;
 const MAX_DIALOG_TITLE_LENGTH = 500;
@@ -33,7 +35,7 @@ export interface HealthRuntime {
 }
 
 export interface HealthDeps {
-  client: Pick<CoreClientLike, 'getTerminal' | 'send'>;
+  client: Pick<CoreClientLike, 'getTerminal' | 'send' | 'fileRead'>;
   env: CoreEnv;
 }
 
@@ -55,18 +57,22 @@ export function registerHealth(pi: Pick<ExtensionAPI, 'on'>, deps: HealthDeps): 
         return null;
       }));
 
-  async function report(news: string): Promise<boolean> {
+  async function report(news: string, stopReason: AgentStopReason): Promise<boolean> {
     const me = await lookup();
     if (!me) return false;
+    const current = await client.getTerminal(env.terminalId).catch(() => null);
+    const details = await agentStatusDetails(client, current, stopReason);
     const label = me.name === env.terminalId ? env.terminalId : `${env.terminalId} (${me.name})`;
     let message: string;
     try {
-      message = validateAgentMessage(`[Automatic notice from the pi-hc extension] ${label} ${news}`);
+      message = validateAgentMessage(
+        `[Automatic notice from the pi-hc extension] ${label} ${news}\n[pi-hc status] ${JSON.stringify(details)}\n${formatAgentCostStats(details.cost)}`,
+      );
     } catch {
       return false;
     }
     try {
-      await client.send(me.parent, message);
+      await deliverAgentMessage(client, env.terminalId, me.parent, message);
       return true;
     } catch {
       return false;
@@ -88,19 +94,21 @@ export function registerHealth(pi: Pick<ExtensionAPI, 'on'>, deps: HealthDeps): 
     const missingReport = lastRun.length > 0 && !reportedToParent;
     lastRun = [];
     reportedToParent = false;
-    if (aborted) return;
-    if (error) {
-      await report(`stopped with an error and cannot report on its own:\n\n${error}`);
+    if (aborted) {
+      await report('was aborted. The terminal remains available for resume.', 'aborted');
+    } else if (error) {
+      await report(`stopped with an error and cannot report on its own:\n\n${error}`, 'error');
     } else if (missingReport && !silentNoticeSent) {
       silentNoticeSent = true;
-      void report(
+      await report(
         '[silent_done] finished its run without reporting to its parent with agents action send. Read its transcript with agents action read. No further silent_done notice is sent until it reports to its parent.',
+        'completed',
       );
     }
   });
   pi.on('ui_prompt_start', (event) => {
     const title = event.title ? `: ${event.title.slice(0, MAX_DIALOG_TITLE_LENGTH)}` : '';
-    void report(`is blocked on a ${event.kind} dialog${title}. Read its screen with agents action read.`);
+    void report(`is blocked on a ${event.kind} dialog${title}. Read its screen with agents action read.`, 'blocked');
   });
 
   return {

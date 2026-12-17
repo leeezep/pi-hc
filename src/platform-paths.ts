@@ -1,5 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { getAgentDir } from '@earendil-works/pi-coding-agent'
 
 /** Data directory layout: Windows uses LOCALAPPDATA, Linux XDG, macOS `~/.pi` (XDG override). */
 export interface PlatformPaths {
@@ -23,4 +24,9 @@ export function createPlatformPaths(overrides?: Partial<PlatformPaths>): Platfor
   }
 }
 
-export const platformPaths = createPlatformPaths()
+// Runtime state follows the host Pi version (including its XDG/platform rules). The pure
+// createPlatformPaths helper remains only for compatibility tests of older persisted layouts.
+export const platformPaths: PlatformPaths = {
+  agentDataDir: getAgentDir(),
+  sessionsDir: join(getAgentDir(), 'sessions'),
+}

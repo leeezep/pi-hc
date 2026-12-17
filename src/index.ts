@@ -9,6 +9,8 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { fileURLToPath } from 'node:url';
 import { registerActivity } from './activity.ts';
 import { installAgentProfile } from './agent-profiles.ts';
+import { configuredMaxDepth, depthPolicy, scopeFromEnv, type DepthPolicy } from './agent-policy.ts';
+import { registerAgentLimits } from './agent-limits.ts';
 import { registerAgentsTool } from './agents-tool.ts';
 import { registerAgentsWidget } from './agents-widget.ts';
 import {
@@ -45,16 +47,16 @@ import {
 } from './transcript-core.ts';
 import { readWorkerMarker, writeWorkerMarker } from './worker-marker.ts';
 
-function resolveSessionFile(ctx: unknown): string | null {
+export function resolveSessionFile(ctx: unknown): string | null {
   try {
-    const sm = (ctx as { sessionManager?: { getSessionFile?: () => string | undefined; getSessionId?: () => string } } | undefined)?.sessionManager;
-    return sm?.getSessionFile?.() ?? sm?.getSessionId?.() ?? process.env.PI_SESSION_FILE ?? process.env.PI_SESSION_ID ?? null;
+    const sm = (ctx as { sessionManager?: { getSessionFile?: () => string | undefined } } | undefined)?.sessionManager;
+    return sm?.getSessionFile?.() ?? process.env.PI_SESSION_FILE ?? null;
   } catch {
-    return process.env.PI_SESSION_FILE ?? process.env.PI_SESSION_ID ?? null;
+    return process.env.PI_SESSION_FILE ?? null;
   }
 }
 
-function resolveSessionId(ctx: unknown, sessionFile: string | null): string {
+export function resolveSessionId(ctx: unknown, sessionFile: string | null): string {
   if (sessionFile) return bareSessionId(sessionFile);
   try {
     const sm = (ctx as { sessionManager?: { getSessionId?: () => string } } | undefined)?.sessionManager;
@@ -70,6 +72,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   const agentProfile = installAgentProfile(pi);
   registerContextWindowOverride(pi);
   const { client, env } = createCoreClient();
+  // Pi forbids action APIs (including getSettings) while the extension module is loading.
+  let maxDepth = configuredMaxDepth(undefined);
+  const launchScope = () => process.env.PI_HC_DEPTH !== undefined ? scopeFromEnv() : agentProfile.getScope();
+  let currentPolicy: DepthPolicy = depthPolicy(launchScope(), maxDepth);
 
   let sessionId = resolveSessionId(undefined, process.env.PI_SESSION_FILE ?? process.env.PI_SESSION_ID ?? null);
   let sessionFile: string | null = process.env.PI_SESSION_FILE ?? null;
@@ -77,28 +83,47 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 
   if (env) {
     const health = registerHealth(pi, { client, env });
-    registerAgentsTool(pi, {
-      client,
-      env,
-      onParentReport: health.markParentReported,
-    });
-    if (!isSubagent) {
-      registerSubagentTool(pi, {
+    let subagentRuntime: ReturnType<typeof registerSubagentTool> | undefined;
+    if (currentPolicy.canSpawn && !currentPolicy.readOnly) {
+      subagentRuntime = registerSubagentTool(pi, {
         client,
         env,
         extPath: fileURLToPath(import.meta.url),
         getSessionId: () => sessionId,
+        getSessionFile: () => sessionFile,
         getAgentLaunch: () => agentProfile.getScope(),
       });
-      registerAgentsWidget(pi, { client, env });
-    } else {
+    }
+    registerAgentsTool(pi, {
+      client,
+      env,
+      onParentReport: health.markParentReported,
+      getDepthPolicy: () => currentPolicy,
+      renewChild: (terminal, task, limits, toolCtx) => {
+        if (!subagentRuntime) return Promise.resolve({
+          content: [{ type: 'text', text: 'Error: hc_agent spawn/resume is unavailable at this depth.' }],
+          details: { error: 'SPAWN_UNAVAILABLE' },
+        });
+        return subagentRuntime.renewChild(terminal, task, limits, toolCtx);
+      },
+    });
+    if (isSubagent) {
+      registerAgentLimits(pi, {
+        client,
+        env,
+        isSubagent: true,
+      });
       registerActivity(pi, { client });
+    } else {
+      registerAgentsWidget(pi, { client, env });
     }
   }
 
   pi.on('session_start', async (event, ctx) => {
     sessionFile = resolveSessionFile(ctx);
     sessionId = resolveSessionId(ctx, sessionFile);
+    maxDepth = configuredMaxDepth(pi.getSettings());
+    currentPolicy = depthPolicy(launchScope(), maxDepth);
     if (env) {
       const contextWindow = contextWindowFromEnv();
       void client.setLabels({
@@ -157,7 +182,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     else delete sections['pi-hc-delegation'];
   });
 
-  /* ── ask_user_question (master and workers) ── */
+  /* ── ask_user_question (interactive workers and masters; never a read-only leaf) ── */
+  if (currentPolicy.readOnly) return;
   pi.registerTool({
     name: ASK_TOOL_NAME,
     label: 'Ask User',

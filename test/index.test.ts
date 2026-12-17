@@ -1,7 +1,7 @@
 /** Composition-root smoke: tool registration inside/outside herdr-core and agent vs worker modes. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import index from '../src/index.ts';
+import index, { resolveSessionFile, resolveSessionId } from '../src/index.ts';
 import { fakePi, fire, withCleanup } from './test-utils.ts';
 
 test('index outside a core terminal registers only ask_user_question and profile support', withCleanup(async (cleanup) => {
@@ -29,7 +29,7 @@ test('index outside a core terminal registers only ask_user_question and profile
   assert.equal(notices.length, 1, 'missing Herdr warning is emitted once per startup');
 }));
 
-test('index master inside a core terminal registers agents, hc_agent and widget; worker omits hc_agent', withCleanup(async (cleanup) => {
+test('index master and depth-1 workers register hc_agent; depth-2 leaves are read-only', withCleanup(async (cleanup) => {
   const env = cleanup.env();
   env.set('HC_TERMINAL_ID', 't0');
   env.set('HC_TERMINAL_SOCKET', '/tmp/pi-hc-no-such-core.sock');
@@ -53,9 +53,23 @@ test('index master inside a core terminal registers agents, hc_agent and widget;
   env.set('PI_HC_SUBAGENT', '1');
   const worker = fakePi();
   await index(worker as never);
-  assert.deepEqual([...worker.tools.keys()].sort(), ['agents', 'ask_user_question']);
+  assert.deepEqual([...worker.tools.keys()].sort(), ['agents', 'ask_user_question', 'hc_agent']);
   await fire(worker, 'session_start', { reason: 'startup' }, ctx);
   await fire(worker, 'before_agent_start', {
     systemPromptOptions: { sections: {} },
   });
+
+  env.set('PI_HC_DEPTH', '2');
+  env.set('PI_HC_MAX_DEPTH', '2');
+  const leaf = fakePi();
+  await index(leaf as never);
+  assert.deepEqual([...leaf.tools.keys()].sort(), ['agents']);
+}));
+
+test('session id is never substituted for a JSONL session file', withCleanup(async (cleanup) => {
+  cleanup.env().delete('PI_SESSION_FILE');
+  cleanup.env().delete('PI_SESSION_ID');
+  const ctx = { sessionManager: { getSessionId: () => 'abc' } };
+  assert.equal(resolveSessionFile(ctx), null);
+  assert.equal(resolveSessionId(ctx, null), 'abc');
 }));
