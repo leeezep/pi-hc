@@ -22,9 +22,9 @@ test('index outside a core terminal registers only ask_user_question and profile
   await fire(pi, 'session_start', { reason: 'startup' }, ctx);
   assert.deepEqual([...pi.tools.keys()].sort(), ['ask_user_question']);
   assert.equal(notices.length, 1);
-  assert.equal(notices[0].level, 'warning');
-  assert.match(notices[0].message, /Herdr\/hc/);
-  assert.match(notices[0].message, /hc_agent/);
+  assert.equal(notices[0]!.level, 'warning');
+  assert.match(notices[0]!.message, /Herdr\/hc/);
+  assert.match(notices[0]!.message, /hc_agent/);
   await fire(pi, 'session_start', { reason: 'resume' }, ctx);
   assert.equal(notices.length, 1, 'missing Herdr warning is emitted once per startup');
 }));

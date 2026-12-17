@@ -188,5 +188,5 @@ export function generationsByTask(entries: readonly HistoryEntry[]): Map<string,
 export function latestGeneration(entries: readonly HistoryEntry[], taskId: string): HistoryEntry | null {
   const gens = generationsByTask(entries).get(taskId);
   if (!gens || gens.length === 0) return null;
-  return gens[gens.length - 1];
+  return gens.at(-1) ?? null;
 }

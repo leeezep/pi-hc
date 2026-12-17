@@ -3,6 +3,8 @@
   "ignorePatterns": ["node_modules/**", "reports/**"],
   "rules": {
     "eslint/no-control-regex": "off",
+    "eslint/prefer-const": "error",
+    "typescript/no-explicit-any": "error",
     "eslint/no-unused-vars": [
       "error",
       {

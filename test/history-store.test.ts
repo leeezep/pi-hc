@@ -25,7 +25,7 @@ test('historyFilePath: partitioned by cwd (mirrors pi session partitioning)', ()
 test('parseHistoryEntries: skips junk lines, non-objects, rows without taskId and invalid statuses', () => {
   const entries = parseHistoryEntries(`{bad\n\n${jsonl(mk())}garbage`);
   assert.equal(entries.length, 1);
-  assert.equal(entries[0].taskId, 't1');
+  assert.equal(entries[0]!.taskId, 't1');
   assert.equal(parseHistoryEntries(jsonl({ paneId: 'p', status: 'running' })).length, 0);
   assert.equal(parseHistoryEntries(jsonl({ taskId: 't1', status: 'nope' })).length, 0);
 });
@@ -50,10 +50,10 @@ test('append/read round-trip: rows append in order and the directory is created 
   appendHistory(file, mk({ status: 'closed', closedAt: 2, contextWindow: 256_000, model: 'magpie/model-x', thinking: 'high' }));
   const entries = readHistory(file);
   assert.equal(entries.length, 2);
-  assert.equal(entries[1].status, 'closed');
-  assert.equal(entries[1].contextWindow, 256_000);
-  assert.equal(entries[1].model, 'magpie/model-x');
-  assert.equal(entries[1].thinking, 'high');
+  assert.equal(entries[1]!.status, 'closed');
+  assert.equal(entries[1]!.contextWindow, 256_000);
+  assert.equal(entries[1]!.model, 'magpie/model-x');
+  assert.equal(entries[1]!.thinking, 'high');
   assert.ok(fs.existsSync(file));
 }));
 
@@ -80,7 +80,7 @@ test('normalizeEntryKind: short/resident/missing → task; role names unchanged 
   assert.equal(normalizeEntryKind('websearch'), 'websearch');
   const legacy = parseHistoryEntries(JSON.stringify(mk({ kind: 'resident' })));
   assert.equal(legacy.length, 1);
-  assert.equal(legacy[0].kind, 'task');
+  assert.equal(legacy[0]!.kind, 'task');
 });
 
 test('applyReportedSessionFile: only a .jsonl path is accepted; an invalid report never overwrites', () => {
