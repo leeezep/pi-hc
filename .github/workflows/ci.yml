@@ -21,5 +21,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm install --ignore-scripts
-      - run: npm run lint
-      - run: npm test
+      - name: Validate (lint, typecheck, tests)
+        run: npm run validate
+      - name: Package manifest and tarball check
+        run: npm run pack:check

@@ -31,8 +31,11 @@ jobs:
 
       - run: npm install --ignore-scripts
 
-      - name: Test
-        run: npm test
+      - name: Validate (lint, typecheck, tests)
+        run: npm run validate
+
+      - name: Package manifest and tarball check
+        run: npm run pack:check
 
       - name: Prepare release notes
         run: |
