@@ -1,6 +1,9 @@
 /** agents tool: global ls, session-preserving renew orchestration, stop/rm and receipts. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { TerminalInfo } from '../src/core-client.ts';
 import { registerAgentsTool } from '../src/agents-tool.ts';
 import { agentLabels } from '../src/family-core.ts';
@@ -178,8 +181,8 @@ test('agents stop interrupts/kills a child and rm kills then removes it', async 
 });
 
 test('agents send uses hc terminal.send, reports parent deliveries, and notifies the parent on sibling failure', async (t) => {
-  const state = await import('node:fs/promises').then(({ mkdtemp }) => mkdtemp('/Volumes/disk/pi/research/pi-hc-upgrade/tmp/agents-send-'));
-  t.after(() => import('node:fs/promises').then(({ rm }) => rm(state, { recursive: true, force: true })));
+  const state = await mkdtemp(join(tmpdir(), 'pi-hc-agents-send-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = state;
   t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
