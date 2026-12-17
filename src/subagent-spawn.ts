@@ -1,0 +1,229 @@
+/**
+ * Lightweight subagent launch helpers: argv construction, tab placement, core terminal creation,
+ * waiting for the child Pi session to become ready, and finding an existing pane for resume.
+ * No git/worktree or pipe machinery: prompts and reports use hc terminal.send.
+ */
+import { setTimeout as delay } from 'node:timers/promises';
+import { childEnvironment, type CoreClientLike, type CoreEnv, type TerminalInfo } from './core-client.ts';
+import { AGENT_LABEL_KEY, AGENT_LABEL_VALUE, TASK_LABEL_KEY, taskLabel } from './family-core.ts';
+import { bareSessionId } from './session-utils.ts';
+import { SESSION_ID_LABEL_KEY } from './transcript-core.ts';
+
+export interface SpawnRuntime {
+  nodePath: string;
+  cliPath: string;
+  extPath: string;
+}
+
+/** Split `provider/model` on the first '/' only: model ids such as `moonshotai/kimi-k2` carry their own. */
+export function splitModelRef(ref: string): { provider: string | null; model: string } {
+  const slash = ref.indexOf('/');
+  if (slash <= 0 || slash === ref.length - 1) return { provider: null, model: ref };
+  return { provider: ref.slice(0, slash), model: ref.slice(slash + 1) };
+}
+
+export function buildLaunchParts(
+  runtime: SpawnRuntime,
+  opts: { resumeFile?: string | null; model?: string | null; thinking?: string | null; approve?: boolean; sessionDir?: string | null } = {},
+  env: { PI_HC_TUI?: string | undefined } = process.env,
+): string[] {
+  const parts = [runtime.nodePath, runtime.cliPath];
+  if (opts.approve) parts.push('-a');
+  parts.push('-e', runtime.extPath);
+  if (env.PI_HC_TUI !== 'regular') parts.push('--tui-mode', 'fullscreen');
+  if (opts.model) {
+    const { provider, model } = splitModelRef(opts.model);
+    if (provider) parts.push('--provider', provider);
+    parts.push('--model', model);
+  }
+  if (opts.thinking) parts.push('--thinking', opts.thinking);
+  if (opts.resumeFile) parts.push('--session', opts.resumeFile);
+  if (opts.sessionDir) parts.push('--session-dir', opts.sessionDir);
+  return parts;
+}
+
+/** POSIX single-quote escape; win32 PowerShell doubles the quote instead. */
+export function buildLaunchLine(parts: readonly string[], platform: NodeJS.Platform = process.platform): string {
+  const win = platform === 'win32';
+  const quoted = parts.map((s) => (win
+    ? `'${String(s).replace(/'/g, "''")}'`
+    : `'${String(s).replace(/'/g, `'\\''`)}'`));
+  return (win ? '& ' : '') + quoted.join(' ');
+}
+
+export const MAIN_TAB_NAME = 'main';
+const TAB_NAME_MAX = 20;
+
+function tabNameForTask(description: string): string {
+  const cleaned = String(description ?? '').replace(/\s+/g, ' ').trim();
+  return cleaned.slice(0, TAB_NAME_MAX).trim() || 'task';
+}
+
+function tabIdFor(name: string): string {
+  const slug = String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+  if (slug) return `tbpihc-${slug}`;
+  let hash = 0x811c9dc5;
+  for (const ch of String(name)) {
+    hash ^= ch.codePointAt(0)!;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `tbpihc-${hash.toString(16).padStart(8, '0')}`;
+}
+
+export interface TabPlacementPlan {
+  tabName: string;
+  tabId: string | null;
+}
+
+/** Explicit `tab` joins or creates that app tab; no tab = sub-agent row under the parent. */
+export function planTabPlacement(opts: { desiredTab?: string | null }): TabPlacementPlan {
+  const desired = opts.desiredTab != null ? String(opts.desiredTab).replace(/\s+/g, ' ').trim() : '';
+  if (!desired) return { tabName: '', tabId: null };
+  const tabName = tabNameForTask(desired);
+  if (tabName.toLowerCase() === MAIN_TAB_NAME) return { tabName: MAIN_TAB_NAME, tabId: null };
+  return { tabName, tabId: tabIdFor(tabName) };
+}
+
+const SLUG_MAX = 24;
+
+export function slugifyTask(description: string): string {
+  return description
+    .toLowerCase()
+    .replace(/[''']/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, SLUG_MAX)
+    .replace(/-+$/g, '');
+}
+
+export function allocateSubSlug(description: string, taskId: string, taken: ReadonlySet<string>): string {
+  const base = slugifyTask(description) || `task-${taskId.slice(0, 6)}`;
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n += 1) {
+    const next = `${base}-${n}`;
+    if (!taken.has(next)) return next;
+  }
+}
+
+export function subRef(sub: { paneId: string; slug?: string }): string {
+  return sub.slug ? `${sub.slug}@${sub.paneId}` : sub.paneId;
+}
+
+/** Case/slash-insensitive containment; `/repo-x` is NOT under `/repo`. */
+export function isPathUnder(cwd: string, base: string): boolean {
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const a = norm(cwd);
+  const b = norm(base);
+  return a === b || a.startsWith(`${b}/`);
+}
+
+export interface SpawnerDeps {
+  client: CoreClientLike;
+  env: CoreEnv | null;
+  /** Readiness wait budget; default 30s. */
+  readinessTimeoutMs?: number;
+}
+
+export interface SpawnPlacement {
+  desiredTab?: string | null;
+  description?: string;
+}
+
+export interface SpawnedWorker {
+  paneId: string;
+  tabId: string;
+  tabName: string;
+}
+
+export interface Spawner {
+  spawnWorker(placement: SpawnPlacement, cwd: string, envOver: Record<string, string>, argv: readonly string[]): Promise<SpawnedWorker>;
+  waitForSession(paneId: string): Promise<TerminalInfo>;
+  findExistingPane(sessionFile: string | null): Promise<{ paneId: string; tabId: string; tabName: string } | null>;
+}
+
+const DEFAULT_READY_TIMEOUT_MS = 30_000;
+const READY_TAIL_CHARS = 1_200;
+
+export function createSpawner(deps: SpawnerDeps): Spawner {
+  const { client } = deps;
+  const readyTimeoutMs = deps.readinessTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+
+  async function spawnWorker(
+    placement: SpawnPlacement,
+    cwd: string,
+    envOver: Record<string, string>,
+    argv: readonly string[],
+  ): Promise<SpawnedWorker> {
+    const plan = planTabPlacement({ desiredTab: placement.desiredTab });
+    const placementLabels = plan.tabName ? await client.placementLabels() : {};
+    const terminal = await client.run({
+      argv: [...argv],
+      cwd,
+      env: childEnvironment(process.env, envOver),
+      labels: {
+        ...(plan.tabId ? { ...placementLabels, 'herdr.tab': plan.tabId } : placementLabels),
+        [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
+        ...(placement.description ? { [TASK_LABEL_KEY]: taskLabel(placement.description) } : {}),
+      },
+    });
+    return {
+      tabId: plan.tabId ?? placementLabels['herdr.tab'] ?? '',
+      paneId: terminal.id,
+      tabName: plan.tabName,
+    };
+  }
+
+  /** Wait until the child Pi publishes its session labels; core child events drive the wait,
+   * falling back to short polling only while the watch stream is disconnected. */
+  async function waitForSession(paneId: string): Promise<TerminalInfo> {
+    const watch = client.watchChildren();
+    const startedAt = Date.now();
+    try {
+      for (;;) {
+        const terminal = await client.getTerminal(paneId).catch(() => null);
+        if (!terminal) throw new Error(`subagent pane ${paneId} exited before it became ready`);
+        if (terminal.state !== 'live') throw new Error(`subagent pane ${paneId} exited before it became ready`);
+        if (terminal.labels[SESSION_ID_LABEL_KEY] && (terminal.status === 'idle' || terminal.status === 'done')) return terminal;
+        if (terminal.status === 'blocked') {
+          throw new Error(`subagent pane ${paneId} is blocked on a dialog before it became ready; read its screen with agents action read`);
+        }
+        if (terminal.status === 'error') {
+          throw new Error(`subagent pane ${paneId} reported an error before it became ready; read its screen with agents action read`);
+        }
+        const left = startedAt + readyTimeoutMs - Date.now();
+        if (left <= 0) {
+          let tail = '';
+          try {
+            tail = (await client.read(paneId, { lines: 20 })).text.slice(-READY_TAIL_CHARS);
+          } catch { /* pane may be gone */ }
+          throw new Error(
+            `subagent pane ${paneId} did not become ready within ${Math.round(readyTimeoutMs / 1000)}s`
+            + `${tail ? `\nlast output of ${paneId}:\n${tail}` : ''}`,
+          );
+        }
+        if (watch.connected) {
+          await watch.changed(paneId, watch.version(paneId), Math.min(left, 1_000));
+        } else {
+          await delay(Math.min(100, left));
+        }
+      }
+    } finally {
+      watch.close();
+    }
+  }
+
+  async function findExistingPane(sessionFile: string | null): Promise<{ paneId: string; tabId: string; tabName: string } | null> {
+    if (!sessionFile) return null;
+    try {
+      const terminals = await client.listTerminals();
+      const wanted = bareSessionId(sessionFile);
+      const match = terminals.find((t) => t.state === 'live' && t.labels['pihc.session'] && bareSessionId(t.labels['pihc.session']) === wanted);
+      if (!match) return null;
+      return { paneId: match.id, tabId: match.labels['herdr.tab'] ?? '', tabName: match.title || '' };
+    } catch {
+      return null;
+    }
+  }
+
+  return { spawnWorker, waitForSession, findExistingPane };
+}

@@ -1,0 +1,245 @@
+/**
+ * Minimal Pi TUI widget listing live direct subagents below the editor, with each child's
+ * creation/elapsed time, turns, footer-style token/cache/context stats and model. Herdr itself
+ * shows the full app sidebar from hc status; this widget only mirrors the current session's
+ * direct children.
+ */
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import {
+  SessionMetricsReader,
+  baseAgentMetrics,
+  formatAgentTokenStats,
+  formatCreatedClock,
+  formatElapsed,
+  type AgentMetrics,
+  type MetricsTarget,
+} from './agent-metrics.ts';
+import type { CoreClientLike, CoreEnv, TerminalInfo } from './core-client.ts';
+import {
+  AGENT_LABEL_KEY,
+  AGENT_LABEL_VALUE,
+  summarizeFamilyTerminal,
+  type FamilyTerminal,
+} from './family-core.ts';
+import {
+  SESSION_FILE_LABEL_KEY,
+  SESSION_ID_LABEL_KEY,
+} from './transcript-core.ts';
+
+export const AGENTS_WIDGET_KEY = 'pi-hc-agents';
+export const AGENTS_WIDGET_REFRESH_MS = 1_500;
+/** Pi truncates widgets at 10 lines; 5 two-line children fit exactly. */
+const MAX_WIDGET_CHILDREN = 5;
+
+export interface LiveChild extends FamilyTerminal {
+  createdMs: number | null;
+  turn: number;
+  sessionFile: string | null;
+  sessionId: string | null;
+}
+
+function metricsTarget(child: LiveChild): MetricsTarget {
+  return {
+    sessionFile: child.sessionFile,
+    sessionId: child.sessionId,
+    createdMs: child.createdMs,
+    turn: child.turn,
+  };
+}
+
+/** Compact lines for the TUI; undefined hides the widget when no child is alive. */
+export function formatAgentWidgetLines(
+  children: readonly LiveChild[],
+  metricsByAddress?: ReadonlyMap<string, AgentMetrics>,
+  nowMs = Date.now(),
+): string[] | undefined {
+  if (children.length === 0) return undefined;
+  const shown = children.length <= MAX_WIDGET_CHILDREN
+    ? children
+    : children.slice(0, MAX_WIDGET_CHILDREN - 1);
+  const lines: string[] = [];
+  for (const child of shown) {
+    const status = child.status ?? (child.state === 'finished' ? 'finished' : 'unknown');
+    const detail = child.task || child.name || '';
+    const metrics = metricsByAddress?.get(child.address) ?? baseAgentMetrics(metricsTarget(child));
+    const model = metrics.model ? ` · ${metrics.model}` : '';
+    lines.push(`↳ ${child.address} [${status}]${detail ? ` ${detail}` : ''}${model}`);
+
+    const parts: string[] = [];
+    if (metrics.createdAtMs !== null) {
+      const created = formatCreatedClock(metrics.createdAtMs, nowMs);
+      const elapsed = formatElapsed(Math.max(0, nowMs - metrics.createdAtMs));
+      parts.push(`created ${created}`, elapsed);
+    }
+    parts.push(`${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`);
+    const stats = formatAgentTokenStats(metrics);
+    if (stats) parts.push(stats);
+    lines.push(`  ${parts.join(' · ')}`);
+  }
+  if (children.length > shown.length) {
+    lines.push(`  … +${children.length - shown.length} more`);
+  }
+  return lines;
+}
+
+export async function loadLiveChildren(
+  client: Pick<CoreClientLike, 'listTerminals'>,
+  env: CoreEnv,
+): Promise<LiveChild[]> {
+  const terminals = await client.listTerminals({ labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } });
+  return terminals
+    .filter((terminal: TerminalInfo) =>
+      terminal.state === 'live'
+      && terminal.parent === env.terminalId
+      && terminal.labels[AGENT_LABEL_KEY] === AGENT_LABEL_VALUE)
+    .map((terminal) => ({
+      ...summarizeFamilyTerminal(terminal),
+      createdMs: terminal.createdMs,
+      turn: terminal.turn,
+      sessionFile: terminal.labels[SESSION_FILE_LABEL_KEY] ?? null,
+      sessionId: terminal.labels[SESSION_ID_LABEL_KEY] ?? null,
+    }));
+}
+
+interface WidgetUi {
+  setWidget?: (key: string, content: string[] | undefined, options?: { placement?: string }) => void;
+}
+
+interface ModelLookupRegistry {
+  find(provider: string, modelId: string): { contextWindow?: number } | undefined;
+}
+
+export interface AgentsWidgetDeps {
+  client: Pick<CoreClientLike, 'listTerminals' | 'fileRead'>;
+  env: CoreEnv;
+  /** Auto-refresh cadence; pass null in tests to drive refresh() manually. */
+  refreshMs?: number | null;
+  /** Clock override for creation/elapsed formatting tests. */
+  now?: () => number;
+}
+
+export interface AgentsWidgetRuntime {
+  refresh(): Promise<void>;
+  stop(): void;
+}
+
+export function registerAgentsWidget(
+  pi: Pick<ExtensionAPI, 'on'>,
+  deps: AgentsWidgetDeps,
+): AgentsWidgetRuntime {
+  const refreshMs = deps.refreshMs === undefined ? AGENTS_WIDGET_REFRESH_MS : deps.refreshMs;
+  const now = deps.now ?? (() => Date.now());
+  let ui: WidgetUi | null = null;
+  let registry: ModelLookupRegistry | null = null;
+  let timer: NodeJS.Timeout | null = null;
+  let stopped = true;
+  let lastSignature: string | null = null;
+  let lastMetrics = new Map<string, AgentMetrics>();
+  const reader = new SessionMetricsReader(deps.client, {
+    resolveContextWindow: (provider, modelId) => {
+      try {
+        const contextWindow = registry?.find(provider, modelId)?.contextWindow;
+        return typeof contextWindow === 'number' && contextWindow > 0 ? contextWindow : null;
+      } catch {
+        return null;
+      }
+    },
+  });
+
+  function clearTimer(): void {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function setWidget(lines: string[] | undefined): void {
+    if (!ui || typeof ui.setWidget !== 'function') return;
+    try {
+      ui.setWidget(AGENTS_WIDGET_KEY, lines, { placement: 'belowEditor' });
+    } catch {
+      /* Older pi or RPC/print mode may lack widget support. */
+    }
+  }
+
+  function captureContext(ctx: unknown): void {
+    const context = ctx as { ui?: WidgetUi; modelRegistry?: ModelLookupRegistry } | undefined;
+    if (context?.ui) ui = context.ui;
+    if (context?.modelRegistry) registry = context.modelRegistry;
+  }
+
+  async function collectMetrics(children: readonly LiveChild[]): Promise<Map<string, AgentMetrics>> {
+    const next = new Map<string, AgentMetrics>();
+    await Promise.all(children.map(async (child) => {
+      const target = metricsTarget(child);
+      try {
+        next.set(child.address, await reader.read(target));
+      } catch {
+        next.set(child.address, lastMetrics.get(child.address) ?? baseAgentMetrics(target));
+      }
+    }));
+    reader.retain(children.map((child) => SessionMetricsReader.key(metricsTarget(child))));
+    return next;
+  }
+
+  async function refresh(): Promise<void> {
+    if (!ui || typeof ui.setWidget !== 'function') return;
+    let children: LiveChild[];
+    try {
+      children = await loadLiveChildren(deps.client, deps.env);
+    } catch {
+      return; // core unreachable: keep the last rendered view
+    }
+    const metrics = await collectMetrics(children);
+    lastMetrics = metrics;
+    const lines = formatAgentWidgetLines(children, metrics, now());
+    const signature = lines?.join('\n') ?? '';
+    if (signature === lastSignature) return;
+    lastSignature = signature;
+    setWidget(lines);
+  }
+
+  function schedule(): void {
+    if (stopped || timer !== null || refreshMs === null || refreshMs <= 0) return;
+    if (!ui || typeof ui.setWidget !== 'function') return;
+    timer = setTimeout(async () => {
+      timer = null;
+      await refresh();
+      schedule();
+    }, refreshMs);
+    timer.unref?.();
+  }
+
+  const subscribe = (event: string, handler: (...args: unknown[]) => unknown): void => {
+    (pi as { on?: (name: string, fn: (...args: unknown[]) => unknown) => unknown }).on?.(event, handler);
+  };
+
+  subscribe('session_start', (_event: unknown, ctx: unknown) => {
+    captureContext(ctx);
+    stopped = false;
+    lastSignature = null;
+    void refresh();
+    schedule();
+  });
+  subscribe('session_tree', (_event: unknown, ctx: unknown) => {
+    captureContext(ctx);
+    void refresh();
+  });
+  subscribe('session_shutdown', () => {
+    stopped = true;
+    clearTimer();
+    if (lastSignature !== '') setWidget(undefined);
+    lastSignature = null;
+    lastMetrics = new Map();
+    registry = null;
+    reader.retain([]);
+  });
+
+  return {
+    refresh,
+    stop() {
+      stopped = true;
+      clearTimer();
+    },
+  };
+}

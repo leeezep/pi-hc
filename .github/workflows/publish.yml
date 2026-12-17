@@ -1,0 +1,65 @@
+# Publish pi-hc and create a GitHub Release from v* tags via npm Trusted Publishing (OIDC).
+# Prerequisite: configure this workflow as a trusted publisher in the pi-hc npm package settings.
+name: publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - '[0-9]*'
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org/
+      # npm Trusted Publishing (OIDC) requires npm >= 11.5; Node 22 ships npm 10.x.
+      - run: npm install -g npm@^11
+
+      - name: Check tag matches package version and changelog
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          VERSION=$(node -p "require('./package.json').version")
+          [ "$TAG" = "$VERSION" ] || {
+            echo "✗ tag v$TAG does not match package.json version $VERSION"; exit 1; }
+          grep -qF "## [$TAG]" CHANGELOG.md || {
+            echo "✗ CHANGELOG.md is missing an entry for $TAG"; exit 1; }
+          echo "✓ tag v$TAG matches package.json and CHANGELOG.md"
+
+      - run: npm install --ignore-scripts
+
+      - name: Test
+        run: npm test
+
+      - name: Publish pi-hc
+        run: npm publish
+
+      - name: Prepare release notes
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          TAG="$TAG" node - <<'NODE' > release-notes.md
+          const fs = require('node:fs');
+          const tag = process.env.TAG;
+          const lines = fs.readFileSync('CHANGELOG.md', 'utf8').split(/\r?\n/);
+          const start = lines.findIndex((line) => line.startsWith(`## [${tag}]`));
+          if (start < 0) {
+            console.error(`No CHANGELOG section for ${tag}`);
+            process.exit(1);
+          }
+          let end = lines.findIndex((line, index) => index > start && line.startsWith('## '));
+          if (end < 0) end = lines.length;
+          process.stdout.write(lines.slice(start + 1, end).join('\n').trim() + '\n');
+          NODE
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "v${GITHUB_REF_NAME#v}" --notes-file release-notes.md

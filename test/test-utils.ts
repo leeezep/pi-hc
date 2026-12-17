@@ -1,0 +1,243 @@
+/** Shared fixtures: temp/env lifecycle, fake pi surface, fake core client, and terminal/watch stubs. */
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { CoreClientLike, TerminalInfo, WorkerWatch } from '../src/core-client.ts';
+
+export interface CleanupContext {
+  tempDir(prefix: string): { readonly path: string; dispose(): void };
+  env(): { set(key: string, value: string): void; delete(key: string): void };
+}
+
+/** Wraps a test body so temp dirs and env mutations are undone even when it throws. */
+export function withCleanup<T>(fn: (cleanup: CleanupContext) => T | Promise<T>): () => T | Promise<T> {
+  return async () => {
+    const dirs: Array<{ path: string; dispose(): void }> = [];
+    const envs: Array<Map<string, string | undefined>> = [];
+    const cleanup: CleanupContext = {
+      tempDir: (prefix) => {
+        const path = mkdtempSync(join(tmpdir(), `pi-hc-test-${prefix}-`));
+        const dir = { path, dispose: () => rmSync(path, { recursive: true, force: true }) };
+        dirs.push(dir);
+        return dir;
+      },
+      env: () => {
+        const orig = new Map<string, string | undefined>();
+        const remember = (key: string): void => {
+          if (!orig.has(key)) orig.set(key, process.env[key]);
+        };
+        envs.push(orig);
+        return {
+          set: (key, value) => { remember(key); process.env[key] = value; },
+          delete: (key) => { remember(key); delete process.env[key]; },
+        };
+      },
+    };
+    try {
+      return await fn(cleanup);
+    } finally {
+      for (const orig of envs.reverse()) {
+        for (const [key, value] of orig) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+      for (const dir of dirs.reverse()) dir.dispose();
+    }
+  };
+}
+
+export class TempHome {
+  readonly path: string;
+  private readonly previous: string | undefined;
+
+  constructor(prefix: string) {
+    this.path = mkdtempSync(join(tmpdir(), `pi-hc-test-${prefix}-`));
+    this.previous = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = this.path;
+  }
+
+  dir(...segments: string[]): string {
+    const dir = join(this.path, ...segments);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  dispose(): void {
+    if (this.previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = this.previous;
+    rmSync(this.path, { recursive: true, force: true });
+  }
+}
+
+export type PiHandler = (...a: unknown[]) => unknown;
+export type ToolDef = {
+  name: string;
+  execute?: PiHandler;
+  promptSnippet?: string;
+  promptGuidelines?: string[];
+  prepareArguments?: (args: unknown) => Record<string, unknown>;
+  [key: string]: unknown;
+};
+type CommandDef = { handler?: PiHandler; [key: string]: unknown };
+type SentMessage = { msg: { customType?: string; content?: unknown; display?: boolean }; opts?: Record<string, unknown> };
+
+export interface FakePi {
+  tools: Map<string, ToolDef>;
+  commands: Map<string, CommandDef>;
+  listeners: Map<string, PiHandler[]>;
+  flags: Map<string, boolean | string>;
+  entries: Array<[string, unknown]>;
+  sent: SentMessage[];
+  userSent: Array<{ content: string; opts?: unknown }>;
+  events: {
+    emitted: Array<{ channel: string; data: unknown }>;
+    on(channel: string, handler: PiHandler): () => void;
+    emit(channel: string, data: unknown): void;
+  };
+  registerTool(def: ToolDef): void;
+  registerCommand(name: string, def: CommandDef): void;
+  registerFlag(name: string, options: { type: 'boolean' | 'string'; default?: boolean | string; description?: string }): void;
+  getFlag(name: string): boolean | string | undefined;
+  on(event: string, handler: PiHandler): () => void;
+  appendEntry(customType: string, data: unknown): void;
+  sendMessage(msg: SentMessage['msg'], opts?: Record<string, unknown>): void;
+  sendUserMessage(content: unknown, opts?: unknown): void;
+  getActiveTools(): string[];
+  setActiveTools(names: string[]): void;
+  getAllTools(): Array<{ name: string }>;
+  thinkingLevel: string;
+  thinkingSets: string[];
+  getThinkingLevel(): string;
+  setThinkingLevel(level: string): void;
+}
+
+export function fakePi(): FakePi {
+  const tools = new Map<string, ToolDef>();
+  const listeners = new Map<string, PiHandler[]>();
+  const commands = new Map<string, CommandDef>();
+  const flags = new Map<string, boolean | string>();
+  const bus = new Map<string, PiHandler[]>();
+  const sent: SentMessage[] = [];
+  const userSent: Array<{ content: string; opts?: unknown }> = [];
+  const entries: Array<[string, unknown]> = [];
+  const emitted: Array<{ channel: string; data: unknown }> = [];
+  const thinkingSets: string[] = [];
+  return {
+    tools,
+    commands,
+    listeners,
+    flags,
+    entries,
+    sent,
+    userSent,
+    events: {
+      emitted,
+      on(channel, handler) {
+        bus.set(channel, [...(bus.get(channel) ?? []), handler]);
+        return () => {
+          bus.set(channel, (bus.get(channel) ?? []).filter((h) => h !== handler));
+        };
+      },
+      emit(channel, data) {
+        emitted.push({ channel, data });
+        for (const handler of bus.get(channel) ?? []) handler(data);
+      },
+    },
+    registerTool(def) { tools.set(def.name, def); },
+    registerCommand(name, def) { commands.set(name, def); },
+    registerFlag(name, options) { if (options.default !== undefined) flags.set(name, options.default); },
+    getFlag(name) { return flags.get(name); },
+    on(event, handler) {
+      listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+      return () => { listeners.set(event, (listeners.get(event) ?? []).filter((h) => h !== handler)); };
+    },
+    appendEntry(customType, data) { entries.push([customType, data]); },
+    sendMessage(msg, opts) { sent.push({ msg, opts }); },
+    sendUserMessage(content, opts) { userSent.push({ content: String(content ?? ''), opts }); },
+    getActiveTools: () => [...tools.keys()],
+    setActiveTools: () => undefined,
+    getAllTools: () => [...tools.keys()].map((name) => ({ name })),
+    thinkingLevel: 'high',
+    thinkingSets,
+    getThinkingLevel() { return this.thinkingLevel; },
+    setThinkingLevel(level) { this.thinkingLevel = level; thinkingSets.push(level); },
+  };
+}
+
+export async function fire(pi: FakePi, event: string, ...args: unknown[]): Promise<void> {
+  for (const handler of pi.listeners.get(event) ?? []) await handler(...args);
+}
+
+export function terminalInfo(over: Partial<TerminalInfo> = {}): TerminalInfo {
+  return {
+    id: 't2',
+    name: null,
+    state: 'live',
+    status: 'unknown',
+    statusKind: null,
+    statusMsg: null,
+    statusApp: null,
+    labels: {},
+    parent: null,
+    cwd: '/test/cwd',
+    foreground: null,
+    exitCode: null,
+    createdMs: null,
+    reason: null,
+    turn: 0,
+    title: '',
+    ...over,
+  };
+}
+
+export function fakeWatch(opts: {
+  terminals?: () => readonly TerminalInfo[];
+  connected?: boolean;
+  park?: (ms: number) => boolean | Promise<boolean>;
+} = {}): WorkerWatch & { parks: number[] } {
+  const parks: number[] = [];
+  let version = 0;
+  return {
+    parks,
+    connected: opts.connected ?? true,
+    ready: async () => opts.connected ?? true,
+    get: (id) => opts.terminals?.().find((t) => t.id === id),
+    list: () => [...(opts.terminals?.() ?? [])],
+    version: () => version,
+    changed: async (_id, _since, ms) => {
+      parks.push(ms);
+      const woke = await (opts.park?.(ms) ?? false);
+      version += 1;
+      return woke;
+    },
+    close: () => {},
+  };
+}
+
+export function fakeCore(over: Partial<CoreClientLike> = {}): CoreClientLike {
+  const noop = async () => undefined;
+  return {
+    available: true,
+    setLabels: noop,
+    placementLabels: async () => ({ 'herdr.space': 'sp0', 'herdr.tab': 'tb0' }),
+    getTerminal: async () => null,
+    listTerminals: async () => [],
+    run: async (opts) => terminalInfo({ id: 't2', cwd: opts.cwd ?? '/test/cwd', labels: { ...opts.labels } }),
+    send: noop,
+    keys: noop,
+    interrupt: async () => 'unknown',
+    read: async () => ({ text: '', complete: true }),
+    fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
+    watchChildren: () => fakeWatch(),
+    waitForOutput: async () => ({ matched: false, reason: 'timeout' }),
+    kill: noop,
+    remove: noop,
+    serverVersion: async () => '0.1.16',
+    ...over,
+  };
+}
+
+export function jsonl(...lines: unknown[]): string {
+  return lines.map((line) => JSON.stringify(line)).join('\n') + '\n';
+}
