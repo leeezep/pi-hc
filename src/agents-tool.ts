@@ -241,9 +241,15 @@ async function waitAgent(
     result = await client.wait(env.terminalId, { timeout, children: children === 'all' ? 'all' : 'any', signal });
   }
 
-  const relevant = result.children.length
+  const isMessageWake = result.reason === 'message';
+  const wakeSource = isMessageWake && typeof result.from === 'string' && result.from.trim()
+    ? result.from.trim()
+    : null;
+  const relevant: WaitResult[] = result.children.length
     ? result.children.filter((child) => selected.length === 0 || selected.includes(child.terminal))
-    : [result];
+    : isMessageWake
+      ? (wakeSource ? [{ ...result, terminal: wakeSource, ended: false }] : [])
+      : [result];
   const agents: Array<Record<string, unknown>> = [];
   for (const item of relevant) {
     const terminal = await client.getTerminal(item.terminal).catch(() => null);
@@ -258,8 +264,10 @@ async function waitAgent(
     });
   }
   const endedAgent = agents.find((agent) => agent.ended === true);
-  const stopReason = (endedAgent?.stopReason ?? (result.ended ? 'completed' : 'running')) as AgentStopReason;
-  const cost = (endedAgent?.cost ?? agents[0]?.cost ?? emptyCostStats('no child result')) as AgentCostStats;
+  const stopReason = (endedAgent?.stopReason ?? (isMessageWake ? 'running' : result.ended ? 'completed' : 'running')) as AgentStopReason;
+  const cost = (endedAgent?.cost
+    ?? agents[0]?.cost
+    ?? emptyCostStats(isMessageWake ? 'message wake without a source agent' : 'no child result')) as AgentCostStats;
   return {
     target: selected.length === 1 ? selected[0] : null,
     targets: selected,

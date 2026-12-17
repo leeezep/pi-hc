@@ -8,6 +8,10 @@ pi shows the entries newer than your last seen version under "Extension Updates"
 
 - TUI widget rows now lead with the task label instead of the herdr-core terminal address; task labels longer than 24 display columns are truncated with `…`.
 
+### Fixed
+
+- `agents wait` message wake now projects the source child's `stopReason` and cost instead of the waiter root's session.
+
 ## [0.4.0] - 2026-12-17
 
 ### Added

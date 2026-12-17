@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerAgentsTool } from '../src/agents-tool.ts';
 import type { WaitResult } from '../src/core-client.ts';
-import { fakeCore, fakePi, terminalInfo } from './test-utils.ts';
+import { SESSION_FILE_LABEL_KEY, SESSION_ID_LABEL_KEY } from '../src/transcript-core.ts';
+import { fakeCore, fakePi, jsonl, terminalInfo } from './test-utils.ts';
 
 function result(over: Partial<WaitResult>): WaitResult {
   return { terminal: 'parent', ended: false, reason: 'timeout', turn: 0, children: [], ...over };
@@ -36,6 +37,45 @@ test('agents wait uses native children:any/all and returns immediately for paren
 
   await execute('tc', { action: 'wait', children: 'all', timeout: 5 }, undefined, undefined, {});
   assert.deepEqual(calls[1]!.opts, { timeout: 5, children: 'all', signal: undefined });
+});
+
+test('agents wait message wake projects the source child, not the waiter root', async () => {
+  const parent = terminalInfo({
+    id: 'parent',
+    labels: { [SESSION_FILE_LABEL_KEY]: '/root.jsonl', [SESSION_ID_LABEL_KEY]: 'root-session' },
+  });
+  const child = terminalInfo({ id: 'child', parent: 'parent', status: 'working', labels: { 'pihc.agent': '1' } });
+  const client = fakeCore({
+    getTerminal: async (id) => id === 'parent' ? parent : id === 'child' ? child : null,
+    listTerminals: async () => [parent, child],
+    fileRead: async (path) => path === '/root.jsonl'
+      ? {
+          text: jsonl({ type: 'session', version: 3, id: 'root-session', timestamp: '2026-12-17T07:04:05.000Z', cwd: '/repo' }),
+          first: 1,
+          last: 1,
+          lines: 1,
+        }
+      : { text: '', first: 1, last: 0, lines: 0 },
+    wait: async () => result({ terminal: 'parent', ended: true, reason: 'message', from: 'child' }),
+  });
+  const pi = fakePi();
+  registerAgentsTool(pi as never, { client, env: { socketPath: '/sock', terminalId: 'parent' } });
+  const execute = pi.tools.get('agents')!.execute!;
+  const wake = await execute('tc', { action: 'wait', timeout: 30 }, undefined, undefined, {}) as {
+    details: {
+      messageWake: boolean;
+      stopReason: string;
+      cost: { available: boolean };
+      agents: Array<{ target: string; stopReason: string; terminal: { address: string } }>;
+    };
+  };
+  assert.equal(wake.details.messageWake, true);
+  assert.equal(wake.details.stopReason, 'running');
+  assert.equal(wake.details.agents.length, 1);
+  assert.equal(wake.details.agents[0]!.target, 'child');
+  assert.equal(wake.details.agents[0]!.terminal.address, 'child');
+  assert.equal(wake.details.agents[0]!.stopReason, 'running');
+  assert.equal(wake.details.cost.available, false, 'root session cost must not be projected onto the child wake');
 });
 
 test('agents wait targets direct children, projects stopReason/cost and validates timeout', async () => {
