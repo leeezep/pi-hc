@@ -46,14 +46,19 @@ if (!/^---\s*\n(?:.|\n)*?name:\s*pi-hc-dev\s*\n(?:.|\n)*?description:\s*.+\bUse 
   fail('skills/pi-hc-dev/SKILL.md must have frontmatter name pi-hc-dev and a routing description');
 }
 
-const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-const packed = spawnSync(npmCommand, ['pack', '--dry-run', '--json', '--ignore-scripts'], {
-  cwd: root,
-  encoding: 'utf8',
-  timeout: 60_000,
-});
+const packArgs = ['pack', '--dry-run', '--json', '--ignore-scripts'];
+const npmExecPath = process.env.npm_execpath;
+const packed = npmExecPath && /\.[cm]?js$/i.test(npmExecPath)
+  ? spawnSync(process.execPath, [npmExecPath, ...packArgs], { cwd: root, encoding: 'utf8', timeout: 60_000 })
+  : spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', packArgs, {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 60_000,
+      shell: process.platform === 'win32',
+    });
 if (packed.status !== 0) {
-  fail(`npm pack --dry-run failed (${packed.status ?? packed.signal}): ${(packed.stderr || packed.stdout || '').trim()}`);
+  const detail = (packed.stderr || packed.stdout || packed.error?.message || '').trim();
+  fail(`npm pack --dry-run failed (${packed.status ?? packed.signal ?? 'spawn error'}): ${detail}`);
 } else {
   try {
     // npm may print lifecycle-script output (e.g. prepare) before --json output.
