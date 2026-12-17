@@ -2,6 +2,29 @@
 
 pi shows the entries newer than your last seen version under "Extension Updates" after `pi update`.
 
+## [0.2.0] - 2026-12-17
+
+### Added
+
+- Localized worker activity reporting: subagents publish Chinese activity phrases (thinking, reading/editing/writing files, running commands, searching, waiting for input, etc.) through the `pihc.activity` label; `PI_HC_LANG=en` switches them to English.
+- Readable core terminal names derived from task descriptions, with collision suffixes, so agents are identifiable in Herdr and `agents` output.
+- Per-child `contextWindow` override on `hc_agent spawn`: passed through `PI_HC_CONTEXT_WINDOW`, stored in history and the `pihc.context-window` label, applied to compaction and widget stats, and restored on `resume`. It never edits local Pi settings or models.
+- `hc_agent` thinking controls: append `:level` to `model` (`provider/model:high` or `:high`) for a per-call override; profile `thinking` remains the default. `pi-hc.maxThinking` in Pi settings enforces a hard ceiling for both `spawn` and `resume`.
+- Startup warning outside Herdr/hc terminals (missing `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET`); pi-hc skips registering `hc_agent`, `agents`, `terminal` and the widget while keeping `ask_user_question`.
+- TUI widget now shows conversation turns, tool-call steps, and footer-style token/cache/context stats (including per-child context windows); elapsed time freezes when a child reports `done`, `idle` or `error`.
+- Agent profile documentation and per-task thinking-tier guidance, including a minimal frontmatter example.
+
+### Changed
+
+- Renamed the `subagent` tool to `hc_agent` and clarified that it works with Herdr; removed separate thinking/effort parameters in favor of the `model` `:level` suffix.
+- Widget layout: two lines per live child, with status/activity on the first line and metrics on the second; removed the `created` timestamp display.
+- Documentation now installs from GitHub (`pi install git:github.com/leeezep/pi-hc`) and documents updates with `pi update`.
+- Added oxlint checks to local scripts and CI.
+
+### Fixed
+
+- Guarded the terminal tool idle-reminder timer cleanup when the timer is unset.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

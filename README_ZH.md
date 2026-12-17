@@ -1,6 +1,6 @@
 # pi-hc · 轻量 Pi × herdr-core 本地集成
 
-**pi-hc** 是一个轻量的 [Pi](https://pi.dev/) 扩展，把 Pi 会话接到本机 [herdr-core](https://herdr.dev/)（`hc`）终端和同 core 的其他 Pi agent。**Herdr app** 负责展示终端和状态（可选），不需要任何 app 侧 mod。若启动时未检测到 Herdr/hc 环境（缺少 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET`），pi-hc 会给出 warning 并跳过注册 `hc_agent`、`agents`、`terminal` 工具与 widget。
+**pi-hc** 是一个轻量的 [Pi](https://pi.dev/) 扩展，把 Pi 会话接到本机 [herdr-core](https://herdr.dev/)（`hc`）终端和同 core 的其他 Pi agent。**Herdr app** 负责展示终端和状态（可选），不需要任何 app 侧 mod。若启动时未检测到 Herdr/hc 环境（缺少 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET`），pi-hc 会给出 warning 并跳过注册 `hc_agent`、`agents`、`terminal` 工具与 widget（`ask_user_question` 仍保留）。
 
 ## 功能
 
@@ -44,8 +44,10 @@
 要求：Node ≥ 22、pi ≥ 1.5.0、herdr-core ≥ 0.1.16；Herdr app 可选。
 
 ```sh
-# npm 发布后
-pi install npm:pi-hc
+# GitHub 发布源
+pi install git:github.com/leeezep/pi-hc
+# 更新
+pi update git:github.com/leeezep/pi-hc
 
 # 本地路径（改码即生效）
 pi install /path/to/pi-hc

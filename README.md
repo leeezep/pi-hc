@@ -1,6 +1,6 @@
 # pi-hc · lightweight Pi × herdr-core integration
 
-**pi-hc** is a lightweight [Pi](https://pi.dev/) extension that connects a Pi session to local [herdr-core](https://herdr.dev/) (`hc`) terminals and other local Pi agents. The optional **Herdr app** displays terminals and their status; no app-side mod is needed. If startup detects no Herdr/hc environment (missing `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET`), pi-hc emits a warning and skips registering `hc_agent`, `agents`, `terminal`, and the widget.
+**pi-hc** is a lightweight [Pi](https://pi.dev/) extension that connects a Pi session to local [herdr-core](https://herdr.dev/) (`hc`) terminals and other local Pi agents. The optional **Herdr app** displays terminals and their status; no app-side mod is needed. If startup detects no Herdr/hc environment (missing `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET`), pi-hc emits a warning and skips registering `hc_agent`, `agents`, `terminal`, and the widget (`ask_user_question` remains available).
 
 ## Features
 
@@ -44,8 +44,10 @@
 Requirements: Node ≥ 22, pi ≥ 1.5.0, herdr-core ≥ 0.1.16 (the Herdr app is optional).
 
 ```sh
-# publish / npm
-pi install npm:pi-hc
+# GitHub release source
+pi install git:github.com/leeezep/pi-hc
+# update
+pi update git:github.com/leeezep/pi-hc
 
 # local checkout (live link)
 pi install /path/to/pi-hc
