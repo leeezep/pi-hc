@@ -46,7 +46,12 @@ test('agents ls lists every core terminal with labels and honors include_finishe
     client,
     env: { socketPath: '/tmp/hc.sock', terminalId: 't0' },
   });
-  const execute = pi.tools.get('agents')!.execute!;
+  const tool = pi.tools.get('agents')!;
+  const description = typeof tool.description === 'string' ? tool.description : '';
+  assert.match(description, /Sibling workers can coordinate/i);
+  assert.match(description, /siblings cannot read each other/i);
+  assert.ok(tool.promptGuidelines?.some((line) => /Sibling workers can coordinate/i.test(line) && /agents action read cannot read a sibling/i.test(line)));
+  const execute = tool.execute!;
   const all = await execute('tc', { action: 'ls', include_finished: true }, undefined, undefined, {}) as {
     details: { terminals: Array<{ address: string; labels: Record<string, string> }> };
   };

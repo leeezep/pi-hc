@@ -46,6 +46,10 @@ test('buildDelegationSection: identity, self pane, and the delivery contract are
   assert.match(text, /Task: refactor auth flow\. You are pane wD:p2/);
   assert.match(text, /You are pane wD:p2/);
   assert.match(text, /agents action send/);
+  assert.match(text, /agents action list/);
+  assert.match(text, /sibling workers/i);
+  assert.match(text, /siblings cannot read each other/i);
+  assert.match(text, /master agent decides from the user task/i);
   assert.match(text, /hc from=/);
   assert.match(text, /report exactly what blocks you/);
   // Unknown parent ids degrade to placeholders instead of empty strings.

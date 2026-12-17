@@ -28,8 +28,8 @@ pi -e /path/to/pi-hc/src/index.ts
 
 1. 启动 herdr-core，打开一个终端（`hc run --bg pi` 或 Herdr app 新建终端），在终端里运行 `pi`。扩展检测到 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET` 后开始工作；未检测到时会给出 warning，且不注册 `hc_agent`、`agents`、`terminal` 工具和 widget（仅保留不依赖 herdr 的 `ask_user_question`）。
 2. 可用工具：
-   - `agents`：`list` / `ls` / `send` / `read` / `renew` / `stop` / `rm`。消息通过 hc `terminal.send` 进入目标 PTY（带 `<hc from="...">`）；`read` 通过 core `file.read` 分块读取 transcript，失败回退屏幕。
-   - `hc_agent`（配合 Herdr）：`spawn` / `resume` / `list` / `help`。`spawn` 在 herdr-core 子终端里启动隔离 Pi 会话（Herdr app 将其列在当前 agent 下或指定 tab 中），通过 hc `terminal.send` 发送初始任务；worker 用 `agents action send` 汇报。`spawn` 可选 `model` 选择模型；追加 `:level` 后缀（`off`…`max`，例如 `provider/model:high` 或 `:high`）覆盖 profile 的 `thinking` 默认值。没有后缀时使用 profile 默认值，否则继承父会话模型/thinking。可选 `contextWindow`（正整数 token）覆盖该子会话的上下文窗口。模型、thinking 和 contextWindow 均写入历史并在 `resume` 时恢复。
+   - `agents`：`list` / `ls` / `send` / `read` / `renew` / `stop` / `rm`。消息通过 hc `terminal.send` 进入目标 PTY（带 `<hc from="...">`）；兄弟 worker 可用 `list` + `send` 互相协作，`read` 不能读取兄弟 transcript（只支持直系子代理或 peer）；`read` 通过 core `file.read` 分块读取 transcript，失败回退屏幕。
+   - `hc_agent`（配合 Herdr）：`spawn` / `resume` / `list` / `help`。`spawn` 在 herdr-core 子终端里启动隔离 Pi 会话（Herdr app 将其列在当前 agent 下或指定 tab 中），通过 hc `terminal.send` 发送初始任务；worker 用 `agents action send` 汇报。`spawn` 可选 `model` 选择模型；追加 `:level` 后缀（`off`…`max`，例如 `provider/model:high` 或 `:high`）覆盖 profile 的 `thinking` 默认值。没有后缀时使用 profile 默认值，否则继承父会话模型/thinking。可选 `contextWindow`（正整数 token）覆盖该子会话的上下文窗口。模型、thinking 和 contextWindow 均写入历史并在 `resume` 时恢复。worker 可用 `agents action list`/`send` 发现并联系兄弟 worker（兄弟之间不能互相 `read`）；主 agent 根据用户任务判断是否需要访问兄弟代理的直系子代理，如需则在任务 prompt 中说明协作路径。
    - `terminal`：core 终端里的持久 shell（`open` / `send` / `wait` / `read` / `signal` / `close` / `list`）。
    - `ask_user_question`：交互式提问，阻塞时由 Pi 原生 OSC 7501 标记 blocked。
 3. 子 agent 用 `pihc.agent=1`、`pihc.task` 标记；root Pi 带 `pihc.peer=1`。不指定 `tab` 时 Herdr app 将其列为父 agent 下的 sub-agent；指定 `tab` 才放入对应 tab。

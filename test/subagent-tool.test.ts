@@ -172,8 +172,13 @@ test('subagent spawn: model :level suffix is the only thinking override, validat
   assert.ok(properties.model, 'model remains the thinking override carrier');
   assert.equal('thinking' in properties, false, 'thinking is not a separate tool parameter');
   assert.equal('effort' in properties, false, 'effort is not a separate tool parameter');
-  assert.match(typeof tool.description === 'string' ? tool.description : '', /:level suffix/i);
+  const toolDescription = typeof tool.description === 'string' ? tool.description : '';
+  assert.match(toolDescription, /:level suffix/i);
+  assert.match(toolDescription, /sibling workers/i);
+  assert.match(toolDescription, /siblings cannot read each other/i);
+  assert.match(toolDescription, /direct children.*state the route|state the route.*direct children/i);
   assert.ok(tool.promptGuidelines?.some((line) => line.includes(':level suffix')));
+  assert.ok(tool.promptGuidelines?.some((line) => /sibling workers/i.test(line) && /direct children/i.test(line)));
 
   await assert.rejects(
     execute(pi, { action: 'spawn', description: 'bad suffix', prompt: 'p', model: ':ultra' }, { cwd: repo }),

@@ -62,6 +62,8 @@ export function buildDelegationSection(ctx: DelegationContext, ownPaneId: string
   return [
     `You are a delegated subagent of the master pane ${parent} (session ${session}); you were not started by a human.`,
     `Task: ${ctx.description}.${self}`,
+    'Coordination: use agents action list to discover sibling workers and agents action send to message a sibling. Siblings cannot read each other’s transcripts with agents action read (only direct children and peers are readable).',
+    'A sibling worker’s direct children are outside your family view; the master agent decides from the user task whether such coordination is needed and should include the route in your task prompt.',
     'Contract: when finished, send your final answer to your parent with agents action send (omit target; hc send wraps it as <hc from="..."> in the parent terminal).',
     'If you cannot finish, report exactly what blocks you with the same tool instead of stopping silently. Do not ask who requested the work.',
   ].join('\n');

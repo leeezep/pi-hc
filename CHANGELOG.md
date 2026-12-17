@@ -2,6 +2,12 @@
 
 pi shows the entries newer than your last seen version under "Extension Updates" after `pi update`.
 
+## [Unreleased]
+
+### Changed
+
+- Clarified sibling-worker coordination in the `agents` and `hc_agent` prompts: sibling workers can discover and message each other with `agents action list` + `send`, `agents action read` cannot read a sibling transcript, and the master decides whether a task should involve a sibling's direct children (stating the route in the worker prompt when needed).
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
