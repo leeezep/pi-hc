@@ -1,0 +1,203 @@
+/** TUI widget: metric rows, live-child filtering, below-editor widget updates and cleanup. */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { AgentMetrics } from '../src/agent-metrics.ts';
+import { AGENT_LABEL_KEY, AGENT_LABEL_VALUE, PEER_LABEL_KEY } from '../src/family-core.ts';
+import {
+  AGENTS_WIDGET_KEY,
+  formatAgentWidgetLines,
+  loadLiveChildren,
+  registerAgentsWidget,
+  type LiveChild,
+} from '../src/agents-widget.ts';
+import { SESSION_FILE_LABEL_KEY, SESSION_ID_LABEL_KEY } from '../src/transcript-core.ts';
+import { fakeCore, fakePi, fire, terminalInfo } from './test-utils.ts';
+
+const created = new Date(2026, 11, 17, 15, 4, 5).getTime();
+const now = created + 65_000;
+
+const child = (over: Partial<LiveChild> = {}): LiveChild => ({
+  address: 't2',
+  name: null,
+  cwd: '/repo',
+  parent: 't0',
+  state: 'live',
+  status: 'working',
+  agent: 'pi',
+  task: 'fix bug',
+  exit_code: null,
+  createdMs: created,
+  turn: 0,
+  sessionFile: null,
+  sessionId: null,
+  ...over,
+});
+
+const metrics = (over: Partial<AgentMetrics> = {}): AgentMetrics => ({
+  createdAtMs: created,
+  turns: 0,
+  model: null,
+  contextWindow: null,
+  contextTokens: null,
+  contextPercent: null,
+  usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  cacheHitRate: null,
+  ...over,
+});
+
+test('formatAgentWidgetLines: two-line status/metrics rows, model suffix, max lines and hidden when empty', () => {
+  assert.equal(formatAgentWidgetLines([]), undefined);
+  assert.deepEqual(formatAgentWidgetLines([child()], undefined, now), [
+    '↳ t2 [working] fix bug',
+    '  created 15:04:05 · 1m05s · 0 turns',
+  ]);
+  assert.deepEqual(
+    formatAgentWidgetLines([child({ status: null, task: null, name: 'worker-1', createdMs: null, turn: 3 })], undefined, now),
+    ['↳ t2 [unknown] worker-1', '  3 turns'],
+  );
+
+  const full = new Map<string, AgentMetrics>([[
+    't2',
+    metrics({
+      createdAtMs: created + 55_000,
+      turns: 7,
+      model: 'auto/deepseek-v4.1-flash',
+      contextWindow: 384_000,
+      contextTokens: 329_088,
+      contextPercent: 85.7,
+      usage: { input: 3_200_000, output: 477_000, cacheRead: 58_000_000, cacheWrite: 0 },
+      cacheHitRate: 99.7,
+    }),
+  ]]);
+  assert.deepEqual(
+    formatAgentWidgetLines([child({ createdMs: created + 55_000 })], full, created + 175_000),
+    [
+      '↳ t2 [working] fix bug · auto/deepseek-v4.1-flash',
+      '  created 15:05:00 · 2m00s · 7 turns · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
+    ],
+  );
+
+  const many = Array.from({ length: 7 }, (_, index) => child({ address: `t${index + 2}` }));
+  const lines = formatAgentWidgetLines(many, undefined, now)!;
+  assert.equal(lines.length, 9);
+  assert.equal(lines.at(-1), '  … +3 more');
+  assert.equal(lines.filter((line) => line.startsWith('↳')).length, 4);
+});
+
+test('loadLiveChildren: only live direct children carrying the pihc.agent label, with session metrics fields', async () => {
+  const env = { socketPath: '/tmp/hc.sock', terminalId: 't0' };
+  const calls: Array<Record<string, unknown> | undefined> = [];
+  const client = fakeCore({
+    listTerminals: async (opts) => {
+      calls.push(opts);
+      return [
+        terminalInfo({
+          id: 't2', parent: 't0', status: 'working', createdMs: created, turn: 2,
+          labels: {
+            [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
+            'pihc.task': 'real task',
+            [SESSION_FILE_LABEL_KEY]: '/sessions/s1.jsonl',
+            [SESSION_ID_LABEL_KEY]: 'sess-1',
+          },
+        }),
+        terminalInfo({ id: 't3', parent: 't0', state: 'finished', labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } }),
+        terminalInfo({ id: 't4', parent: 't1', labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } }),
+        terminalInfo({ id: 't5', parent: null, labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE, [PEER_LABEL_KEY]: '1' } }),
+        terminalInfo({ id: 't6', parent: 't0', labels: {} }),
+      ];
+    },
+  });
+  const live = await loadLiveChildren(client, env);
+  assert.deepEqual(live.map((item) => item.address), ['t2']);
+  assert.equal(live[0]?.task, 'real task');
+  assert.equal(live[0]?.createdMs, created);
+  assert.equal(live[0]?.turn, 2);
+  assert.equal(live[0]?.sessionFile, '/sessions/s1.jsonl');
+  assert.equal(live[0]?.sessionId, 'sess-1');
+  assert.deepEqual(calls[0], { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } });
+});
+
+test('registerAgentsWidget renders session metrics belowEditor, hides when no child remains and clears on shutdown', async () => {
+  const env = { socketPath: '/tmp/hc.sock', terminalId: 't0' };
+  const sessionLines = [
+    { type: 'session', version: 3, id: 'sess-1', timestamp: '2026-12-17T07:04:05.000Z', cwd: '/repo' },
+    { type: 'model_change', id: 'm1', parentId: null, provider: 'magpie', modelId: 'auto/deepseek-v4.1-flash' },
+    { type: 'message', id: 'u1', parentId: 'm1', timestamp: '2026-12-17T07:04:10.000Z', message: { role: 'user', content: 'task' } },
+    {
+      type: 'message', id: 'a1', parentId: 'u1', timestamp: '2026-12-17T07:05:00.000Z',
+      message: {
+        role: 'assistant', provider: 'magpie', model: 'auto/deepseek-v4.1-flash', stopReason: 'stop',
+        usage: { input: 1_000, output: 100, cacheRead: 99_000, cacheWrite: 0, totalTokens: 100_100 },
+        content: 'ok',
+      },
+    },
+  ];
+  let terminals = [
+    terminalInfo({
+      id: 't2', parent: 't0', status: 'working', createdMs: created, turn: 1,
+      labels: {
+        [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
+        'pihc.task': 'task one',
+        [SESSION_FILE_LABEL_KEY]: '/sessions/s1.jsonl',
+        [SESSION_ID_LABEL_KEY]: 'sess-1',
+      },
+    }),
+  ];
+  const fileReadCalls: Array<{ offset?: number; limit?: number }> = [];
+  const client = fakeCore({
+    listTerminals: async () => terminals,
+    fileRead: async (_path, opts = {}) => {
+      fileReadCalls.push({ offset: opts.offset, limit: opts.limit });
+      const offset = Math.max(1, opts.offset ?? 1);
+      const total = sessionLines.length;
+      const count = Math.min(opts.limit ?? total, total - offset + 1);
+      const slice = count > 0 ? sessionLines.slice(offset - 1, offset - 1 + count).map((line) => JSON.stringify(line)) : [];
+      return {
+        text: slice.length ? `${slice.join('\n')}\n` : '',
+        first: offset,
+        last: offset + slice.length - 1,
+        lines: total,
+      };
+    },
+  });
+  const pi = fakePi();
+  const widgets: Array<{ key: string; content: string[] | undefined; placement?: string }> = [];
+  const ctx = {
+    ui: { setWidget: (key: string, content: string[] | undefined, options?: { placement?: string }) => { widgets.push({ key, content, ...(options ?? {}) }); } },
+    modelRegistry: {
+      find: (provider: string, modelId: string) =>
+        provider === 'magpie' && modelId === 'auto/deepseek-v4.1-flash' ? { contextWindow: 384_000 } : undefined,
+    },
+  };
+  const runtime = registerAgentsWidget(pi as never, { client, env, refreshMs: null, now: () => now });
+  await fire(pi, 'session_start', {}, ctx);
+  await runtime.refresh();
+  assert.equal(widgets.at(-1)?.key, AGENTS_WIDGET_KEY);
+  assert.equal(widgets.at(-1)?.placement, 'belowEditor');
+  assert.deepEqual(widgets.at(-1)?.content, [
+    '↳ t2 [working] task one · auto/deepseek-v4.1-flash',
+    '  created 15:04:05 · 1m05s · 1 turn · ↑1.0k ↓100 R99k CH99.0% 26.1%/384k (auto)',
+  ]);
+  assert.ok(fileReadCalls.every((call) => call.offset !== undefined && call.limit !== undefined));
+  assert.ok(fileReadCalls.every((call) => call.limit !== undefined && call.limit <= 401));
+
+  // Unchanged snapshots at a frozen clock do not repaint repeatedly.
+  const count = widgets.length;
+  await runtime.refresh();
+  assert.equal(widgets.length, count);
+
+  terminals = [];
+  await runtime.refresh();
+  assert.equal(widgets.at(-1)?.content, undefined, 'the widget hides when no child is alive');
+
+  terminals = [terminalInfo({ id: 't3', parent: 't0', status: 'idle', createdMs: created + 5_000, labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } })];
+  await runtime.refresh();
+  assert.deepEqual(widgets.at(-1)?.content, [
+    '↳ t3 [idle]',
+    '  created 15:04:10 · 1m00s · 0 turns',
+  ]);
+
+  await fire(pi, 'session_shutdown');
+  assert.equal(widgets.at(-1)?.content, undefined);
+  runtime.stop();
+});

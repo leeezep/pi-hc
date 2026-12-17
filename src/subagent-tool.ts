@@ -1,0 +1,457 @@
+/**
+ * Lightweight `subagent` tool: spawn a Pi worker in a herdr-core child terminal, resume a collected
+ * task from the history ledger, or list live direct children. Prompts and reports use hc PTY
+ * messaging (`terminal.send` / `agents`), and workers are shown by Herdr status + the TUI widget.
+ */
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { dirname, join, resolve as pathResolve } from 'node:path';
+import { Type } from 'typebox';
+import { loadAgentDefinitions, type AgentProfile } from '@johnnywu/pi-agent-profiles';
+import {
+  parseAgentLaunch,
+  planChildProfile,
+  reviveProfileArgs,
+  selectProfileEffort,
+  selectProfileModel,
+  type AgentLaunch,
+  type AgentScope,
+} from './agent-profiles.ts';
+import type { CoreClientLike, CoreEnv } from './core-client.ts';
+import { delegationEnv } from './delegation-core.ts';
+import { loadFamily } from './family-core.ts';
+import {
+  appendHistory,
+  latestGeneration,
+  preferredHistoryFile,
+  readHistoryTree,
+  type HistoryEntry,
+} from './history-store.ts';
+import { platformPaths } from './platform-paths.ts';
+import { bareSessionId } from './session-utils.ts';
+import {
+  allocateSubSlug,
+  buildLaunchLine,
+  buildLaunchParts,
+  createSpawner,
+  isPathUnder,
+  subRef,
+  type Spawner,
+} from './subagent-spawn.ts';
+import { isThinkingLevel, type ThinkingLevel } from './thinking.ts';
+import { toolError } from './tool-error.ts';
+import {
+  childSessionDir,
+  SESSION_FILE_LABEL_KEY,
+} from './transcript-core.ts';
+
+type ToolParams = Record<string, unknown> | undefined;
+
+const SUBAGENT_DESCRIPTION =
+  'Delegate a self-contained task to a subagent: an isolated Pi session in its own herdr-core child terminal (separate context; a human can watch or talk to it in Herdr). '
+  + 'Actions: spawn | resume | list | help. The initial prompt and all replies go through hc PTY send; the worker reports back with agents action send. '
+  + 'Use agents action read/list/stop/rm/renew to supervise children.';
+const SUBAGENT_MANUAL = [
+  'subagent manual',
+  '',
+  'spawn — starts a Pi worker in a child terminal (parent = this terminal). `prompt` is the complete task; `description` labels the terminal (pihc.task) and the TUI widget. Optional `agent` selects a Markdown profile from ~/.pi/agent/agents or .pi/agents (fields: name, description, models, thinking, thinkingLevels, tools, skills, allowedAgents, maxDepth, systemPrompt, debug). Optional `cwd` targets an existing directory; default is this session cwd. `tab` places the child in a named app tab (`main` = your tab); omit it to keep it as a sub-agent row under your agent. Optional `model` / `effort` pin the worker model/thinking level; otherwise it inherits your current model.',
+  '',
+  'The tool returns once the prompt has been typed into the child through hc terminal.send. The worker receives it as a <hc from="..."> message. Instruct it (or let the delegation section tell it) to send its final report with agents action send; its health notices and core blocked/error/exit notes also arrive in your terminal input. Read a child with agents action read; send follow-ups with agents action send; interrupt/kill/remove with agents action stop/rm; restart it with agents action renew.',
+  '',
+  'resume — `taskId`: revive a collected task from the history ledger in a new child terminal (pi --session); profile tools/context flags are restored from the launch identity. Refuses if the master session itself or if the profile definition changed after spawn.',
+  '',
+  'list — live direct children with address, status, task and session file. Use `agents action list` for the full local family (parent, siblings, peers).',
+  '',
+  'History rows live under ~/.pi/agent/pi-hc/history/<cwd>/history.jsonl.',
+].join('\n');
+
+function flattenToolParams(params: ToolParams): ToolParams {
+  if (!params) return params;
+  const nested = params.parameters;
+  if (nested === null || typeof nested !== 'object' || Array.isArray(nested)) return params;
+  const out: Record<string, unknown> = { ...params };
+  for (const [key, value] of Object.entries(nested as Record<string, unknown>)) {
+    if (key === 'parameters') continue;
+    const current = out[key];
+    if (current == null || current === '') out[key] = value;
+  }
+  return out;
+}
+
+function defaultAgentSessionsDir(): string {
+  const base = process.env.PI_CODING_AGENT_DIR || platformPaths.agentDataDir;
+  return join(base, 'sessions');
+}
+
+function historyFileFor(cwd: string): string {
+  return preferredHistoryFile(dirname(defaultAgentSessionsDir()), cwd);
+}
+
+function resolveTaskIdQuery(query: string, candidates: Iterable<string>): { taskId: string } | { error: string } {
+  const trimmed = query.trim();
+  if (!trimmed) return { error: 'taskId is required.' };
+  const unique = Array.from(new Set(candidates));
+  const exact = unique.find((candidate) => candidate === trimmed);
+  if (exact) return { taskId: exact };
+  if (trimmed.length < 4) return { error: `task id prefix "${trimmed}" is too short (minimum 4 characters).` };
+  const lower = trimmed.toLowerCase();
+  const matches = unique.filter((candidate) => candidate.toLowerCase().startsWith(lower));
+  if (matches.length === 1) return { taskId: matches[0]! };
+  if (matches.length > 1) return { error: `ambiguous task id "${trimmed}" matches ${matches.slice(0, 5).join(', ')}${matches.length > 5 ? `, ... (+${matches.length - 5} more)` : ''}.` };
+  return { error: `unknown task id "${trimmed}".` };
+}
+
+function writeHistoryRow(entry: HistoryEntry): void {
+  appendHistory(historyFileFor(entry.cwd), entry);
+}
+
+function historyRow(opts: {
+  taskId: string;
+  slug?: string;
+  paneId: string;
+  tabId: string;
+  tabName: string;
+  cwd: string;
+  description: string;
+  sessionFile: string | null;
+  launchCommand: string[];
+  agentProfile?: AgentLaunch;
+  createdAt: number;
+  revivedFrom?: string | null;
+  status?: HistoryEntry['status'];
+  outcome?: string | null;
+}): HistoryEntry {
+  return {
+    taskId: opts.taskId,
+    kind: 'task',
+    paneId: opts.paneId,
+    tabId: opts.tabId,
+    workspaceId: '',
+    cwd: opts.cwd,
+    description: opts.description,
+    sessionFile: opts.sessionFile,
+    launchCommand: opts.launchCommand,
+    ...(opts.slug ? { slug: opts.slug } : {}),
+    ...(opts.tabName ? { tabName: opts.tabName } : {}),
+    ...(opts.agentProfile ? { agentProfile: opts.agentProfile } : {}),
+    status: opts.status ?? 'running',
+    outcome: opts.outcome ?? null,
+    createdAt: opts.createdAt,
+    consumedAt: null,
+    closedAt: null,
+    revivedFrom: opts.revivedFrom ?? null,
+  };
+}
+
+export interface SubagentToolDeps {
+  client: CoreClientLike;
+  env: CoreEnv;
+  extPath: string;
+  getSessionId: () => string;
+  getAgentLaunch?: () => AgentScope | undefined;
+  /** Readiness wait override for tests. */
+  readinessTimeoutMs?: number;
+}
+
+export function registerSubagentTool(
+  pi: Pick<ExtensionAPI, 'registerTool'>,
+  deps: SubagentToolDeps,
+): void {
+  const { client, env } = deps;
+  const spawner: Spawner = createSpawner({
+    client,
+    env,
+    ...(deps.readinessTimeoutMs !== undefined ? { readinessTimeoutMs: deps.readinessTimeoutMs } : {}),
+  });
+
+  async function cleanupPane(paneId: string): Promise<void> {
+    try { await client.kill(paneId); } catch { /* already gone */ }
+    try { await client.remove(paneId); } catch { /* core reaps finished terminals */ }
+  }
+
+  async function executeSpawn(params: Record<string, unknown>, toolCtx: unknown) {
+    if (!client.available) return toolError('Error: subagent requires pi to run inside a herdr-core terminal (HC_TERMINAL_ID not set).');
+    const description = String(params.description ?? 'subagent').trim() || 'subagent';
+    const prompt = String(params.prompt ?? '').trim();
+    if (!prompt) return toolError('Error: `prompt` must be a non-empty string');
+    const masterCwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
+    const taskId = randomUUID();
+    let masterModel: string | null = null;
+    let masterThinking: ThinkingLevel | null = null;
+    if (toolCtx && typeof toolCtx === 'object') {
+      const model = 'model' in toolCtx ? toolCtx.model : null;
+      if (model && typeof model === 'object' && 'id' in model && typeof model.id === 'string' && model.id) {
+        const provider = 'provider' in model && typeof model.provider === 'string' ? model.provider : '';
+        masterModel = provider ? `${provider}/${model.id}` : model.id;
+      }
+      const level = 'thinkingLevel' in toolCtx ? toolCtx.thinkingLevel : null;
+      if (isThinkingLevel(level)) masterThinking = level;
+    }
+    const rawAgent = typeof params.agent === 'string' ? params.agent.trim() : '';
+    const scope = deps.getAgentLaunch?.() ?? { depth: 0 };
+    if (scope.maxDepth !== undefined && scope.depth > scope.maxDepth) {
+      return toolError('Error: this agent has reached its delegation depth limit.');
+    }
+    if (scope.allowedAgents && (!rawAgent || !scope.allowedAgents.includes(rawAgent))) {
+      return toolError(`Error: choose an allowed agent: ${scope.allowedAgents.join(', ') || '(none)'}.`);
+    }
+    let profile: AgentProfile | undefined;
+    if (rawAgent) {
+      const { agents, warnings } = await loadAgentDefinitions({ cwd: masterCwd });
+      profile = agents.find((candidate) => candidate.name === rawAgent);
+      if (!profile) {
+        const available = agents
+          .filter(({ name }) => !scope.allowedAgents || scope.allowedAgents.includes(name))
+          .map(({ name, description: desc }) => (desc ? `${name} (${desc})` : name))
+          .sort()
+          .join(', ');
+        const warningText = warnings.map(({ filePath, message }) => `\n${filePath}: ${message}`).join('');
+        return toolError(`Error: unknown agent profile "${rawAgent}". Available: ${available || '(none)'}.${warningText}`);
+      }
+    }
+    let profileEffort: ThinkingLevel | null = null;
+    try {
+      profileEffort = selectProfileEffort(profile, params.effort);
+    } catch (error) {
+      return toolError(`Error: ${(error as Error).message}`);
+    }
+    let profileModel: string | null = null;
+    try {
+      if (profile?.models?.length && params.model !== undefined && (typeof params.model !== 'string' || !params.model.trim())) {
+        return toolError('Error: `model` must be a non-empty string');
+      }
+      profileModel = selectProfileModel(profile, typeof params.model === 'string' ? params.model.trim() : undefined, () => {
+        const registry = (toolCtx as { modelRegistry?: { getAvailable?: () => readonly { provider: string; id: string }[] } } | undefined)?.modelRegistry;
+        return registry?.getAvailable?.() ?? [];
+      });
+    } catch (error) {
+      return toolError(`Error: ${(error as Error).message}`);
+    }
+    const explicitModel = typeof params.model === 'string' && params.model.trim() ? params.model.trim() : null;
+    if (params.model !== undefined && explicitModel === null) return toolError('Error: `model` must be a non-empty string');
+    let profileArgs: string[] = [];
+    let agentProfile: AgentLaunch | undefined;
+    try {
+      const plan = await planChildProfile(profile, scope);
+      profileArgs = plan.args;
+      agentProfile = profile ? plan.launch : undefined;
+    } catch (error) {
+      return toolError(`Error: ${(error as Error).message}`);
+    }
+    const model = profileModel ?? explicitModel ?? masterModel;
+    const thinking = profileEffort ?? (explicitModel ? null : masterThinking);
+    const cwdParam = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : null;
+    let cwd = masterCwd;
+    if (cwdParam) {
+      cwd = pathResolve(masterCwd, cwdParam);
+      try {
+        if (!(await stat(cwd)).isDirectory()) throw new Error('not a directory');
+      } catch {
+        return toolError(`Error: \`cwd\` is not an existing directory: ${cwdParam}`);
+      }
+    }
+    const approve = isPathUnder(cwd, masterCwd);
+    const tab = typeof params.tab === 'string' ? params.tab : null;
+    const parentSessionDir = (toolCtx as { sessionManager?: { getSessionDir?: () => string | undefined } } | undefined)
+      ?.sessionManager?.getSessionDir?.() ?? '';
+    const sessionDir = childSessionDir(parentSessionDir, masterCwd, cwd);
+    const argv = [...buildLaunchParts({ nodePath: process.execPath, cliPath: process.argv[1] ?? '', extPath: deps.extPath }, {
+      model,
+      thinking,
+      approve,
+      sessionDir,
+    }), ...profileArgs];
+    const delegation = {
+      parentPaneId: env.terminalId,
+      parentSessionId: bareSessionId(deps.getSessionId()),
+      taskId,
+      description,
+    };
+    const history = readHistoryTree(dirname(defaultAgentSessionsDir()));
+    const takenSlugs = new Set(history.map((row) => row.slug ?? '').filter(Boolean));
+    const slug = allocateSubSlug(description, taskId, takenSlugs);
+    let paneId = '';
+    try {
+      const spawned = await spawner.spawnWorker(
+        { desiredTab: tab, description },
+        cwd,
+        { PI_HC_SUBAGENT: '1', ...delegationEnv(delegation) },
+        argv,
+      );
+      paneId = spawned.paneId;
+      const terminal = await spawner.waitForSession(paneId);
+      await client.send(paneId, prompt);
+      const sessionFile = terminal.labels[SESSION_FILE_LABEL_KEY] ?? null;
+      writeHistoryRow(historyRow({
+        taskId,
+        slug,
+        paneId,
+        tabId: spawned.tabId,
+        tabName: spawned.tabName,
+        cwd,
+        description,
+        sessionFile,
+        launchCommand: [buildLaunchLine(argv)],
+        ...(agentProfile ? { agentProfile } : {}),
+        createdAt: Date.now(),
+      }));
+      const lines = [
+        `started subagent ${subRef({ paneId, slug })} (task ${taskId})`,
+        `prompt sent through hc terminal.send; the worker reports back with agents action send`,
+        ...(profile ? [`Agent: ${profile.name}${profile.description ? ` — ${profile.description}` : ''}`] : []),
+        ...(model || thinking ? [`model ${model ?? 'default'} · thinking ${thinking ?? 'default'}`] : []),
+      ];
+      return {
+        content: [{ type: 'text', text: lines.join('\n') }],
+        details: { paneId, taskId, slug, description, sessionFile },
+      };
+    } catch (error) {
+      if (paneId) await cleanupPane(paneId);
+      return toolError(`Error: failed to spawn subagent "${description}": ${(error as Error).message}`);
+    }
+  }
+
+  async function executeResume(params: Record<string, unknown>, toolCtx: unknown) {
+    if (!client.available) return toolError('Error: subagent requires pi to run inside a herdr-core terminal.');
+    const masterCwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
+    const rawTaskId = String(params.taskId ?? params.agentId ?? '').trim();
+    if (!rawTaskId) return toolError('Error: missing taskId for resume.');
+    const history = readHistoryTree(dirname(defaultAgentSessionsDir()));
+    const resolved = resolveTaskIdQuery(rawTaskId, history.map((row) => row.taskId));
+    if ('error' in resolved) return toolError(`Error: ${resolved.error}`);
+    const taskId = resolved.taskId;
+    const latest = latestGeneration(history, taskId);
+    if (!latest) return toolError(`Error: no history for task "${taskId}".`);
+    if (latest.sessionFile && bareSessionId(latest.sessionFile) === bareSessionId(deps.getSessionId())) {
+      return toolError('Error: this task is attributed to the master\'s own session; spawn a fresh subagent instead.');
+    }
+    const existing = await spawner.findExistingPane(latest.sessionFile);
+    if (existing && existing.paneId !== env.terminalId) {
+      return {
+        content: [{ type: 'text', text: `resumed subagent ${subRef({ paneId: existing.paneId, slug: latest.slug })} from task ${taskId} (reused existing pane; pi still running there).` }],
+        details: { paneId: existing.paneId, taskId, slug: latest.slug ?? null },
+      };
+    }
+    const launch = parseAgentLaunch(latest.agentProfile);
+    let profileArgs: string[];
+    try {
+      profileArgs = await reviveProfileArgs(launch);
+    } catch (error) {
+      return toolError(`Error: failed to resume task "${taskId}": ${(error as Error).message}`);
+    }
+    const approve = isPathUnder(latest.cwd, masterCwd);
+    const resumeFile = latest.sessionFile && existsSync(latest.sessionFile) ? latest.sessionFile : null;
+    const parentSessionDir = (toolCtx as { sessionManager?: { getSessionDir?: () => string | undefined } } | undefined)
+      ?.sessionManager?.getSessionDir?.() ?? '';
+    const sessionDir = resumeFile ? null : childSessionDir(parentSessionDir, masterCwd, latest.cwd);
+    const argv = [...buildLaunchParts({ nodePath: process.execPath, cliPath: process.argv[1] ?? '', extPath: deps.extPath }, {
+      resumeFile,
+      approve,
+      ...(sessionDir ? { sessionDir } : {}),
+    }), ...profileArgs];
+    const delegation = {
+      parentPaneId: env.terminalId,
+      parentSessionId: bareSessionId(deps.getSessionId()),
+      taskId,
+      description: latest.description,
+    };
+    let paneId = '';
+    try {
+      const spawned = await spawner.spawnWorker(
+        { desiredTab: latest.tabName || null, description: latest.description },
+        latest.cwd,
+        { PI_HC_SUBAGENT: '1', ...delegationEnv(delegation) },
+        argv,
+      );
+      paneId = spawned.paneId;
+      const terminal = await spawner.waitForSession(paneId);
+      const sessionFile = terminal.labels[SESSION_FILE_LABEL_KEY] ?? resumeFile ?? latest.sessionFile;
+      writeHistoryRow(historyRow({
+        taskId,
+        slug: latest.slug,
+        paneId,
+        tabId: spawned.tabId,
+        tabName: spawned.tabName || latest.tabName || '',
+        cwd: latest.cwd,
+        description: latest.description,
+        sessionFile,
+        launchCommand: [buildLaunchLine(argv)],
+        ...(launch ? { agentProfile: launch } : {}),
+        createdAt: Date.now(),
+        revivedFrom: latest.paneId,
+      }));
+      return {
+        content: [{ type: 'text', text: `resumed subagent ${subRef({ paneId, slug: latest.slug })} from task ${taskId} (${resumeFile ? 'session restored' : 'session file missing; fresh conversation'}).` }],
+        details: { paneId, taskId, slug: latest.slug ?? null },
+      };
+    } catch (error) {
+      if (paneId) await cleanupPane(paneId);
+      return toolError(`Error: failed to resume task "${taskId}": ${(error as Error).message}`);
+    }
+  }
+
+  async function executeList() {
+    if (!client.available) return toolError('Error: subagent requires pi to run inside a herdr-core terminal.');
+    try {
+      const family = await loadFamily(client, env, true);
+      const lines = family.children.map((child) => {
+        const status = child.status ?? (child.state === 'finished' ? 'finished' : 'unknown');
+        const task = child.task ?? child.name ?? '';
+        return `${child.address} [${child.state}/${status}] ${task}`.trim();
+      });
+      return {
+        content: [{ type: 'text', text: lines.length ? lines.join('\n') : 'No direct subagents on this core terminal.' }],
+        details: { children: family.children },
+      };
+    } catch (error) {
+      return toolError(`Error: failed to list subagents: ${(error as Error).message}`);
+    }
+  }
+
+  (pi as unknown as { registerTool(def: Record<string, unknown> & { name: string }): void }).registerTool({
+    name: 'subagent',
+    label: 'Subagent',
+    description: SUBAGENT_DESCRIPTION,
+    promptSnippet: 'subagent: spawn a Pi worker in a herdr terminal, resume it, or list live children',
+    promptGuidelines: [
+      'Use subagent spawn for self-contained work whose result matters or can run in parallel; the worker does not see this conversation, so put paths, acceptance criteria, test commands and the desired report shape into prompt.',
+      'The worker receives your prompt through hc terminal.send and reports back with agents action send; inspect stalled children with agents action read and manage them with agents send/stop/rm/renew.',
+      'Pass description, prompt, cwd, tab, agent, model and effort as top-level arguments, not inside a parameters object.',
+    ],
+    parameters: Type.Object({
+      action: Type.Optional(Type.Union([
+        Type.Literal('spawn'),
+        Type.Literal('resume'),
+        Type.Literal('list'),
+        Type.Literal('help'),
+      ], { description: 'Default spawn' })),
+      description: Type.Optional(Type.String({ description: '[spawn] Short task label shown in Herdr and the TUI widget' })),
+      agent: Type.Optional(Type.String({ description: '[spawn] Markdown agent profile name from ~/.pi/agent/agents or .pi/agents' })),
+      prompt: Type.Optional(Type.String({ description: '[spawn] The complete self-contained task' })),
+      cwd: Type.Optional(Type.String({ description: '[spawn] Existing directory to run in (absolute or workspace-relative)' })),
+      tab: Type.Optional(Type.String({ description: '[spawn] Optional app tab name ("main" = your tab); omit for no pane' })),
+      model: Type.Optional(Type.String({ description: '[spawn] Optional model id; defaults to this session\'s model or the profile model' })),
+      effort: Type.Optional(Type.Union(
+        ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((level) => Type.Literal(level)),
+        { description: '[spawn] Optional thinking level' },
+      )),
+      taskId: Type.Optional(Type.String({ description: '[resume] Task id (or unique prefix) from the history ledger' })),
+    }),
+    prepareArguments: (args: unknown) => {
+      const flat = flattenToolParams(args && typeof args === 'object' ? args as Record<string, unknown> : {}) ?? {};
+      const hasAction = typeof flat.action === 'string' && flat.action.trim() !== '';
+      return hasAction ? flat : { ...flat, action: 'spawn' };
+    },
+    async execute(_toolCallId: string, rawParams: ToolParams, _signal?: AbortSignal, _onUpdate?: unknown, toolCtx?: unknown) {
+      const flat = flattenToolParams(rawParams) ?? {};
+      const action = typeof flat.action === 'string' && flat.action.trim() ? flat.action.trim() : 'spawn';
+      if (action === 'spawn') return executeSpawn(flat, toolCtx);
+      if (action === 'resume') return executeResume(flat, toolCtx);
+      if (action === 'list') return executeList();
+      if (action === 'help') return { content: [{ type: 'text', text: SUBAGENT_MANUAL }], details: {} };
+      return toolError(`Error: unknown action "${action}" (valid: spawn, resume, list, help)`);
+    },
+  });
+}

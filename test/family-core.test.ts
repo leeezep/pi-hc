@@ -1,0 +1,151 @@
+/** Local family view: label publication, root/worker relationship projection, and tool wiring. */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { CoreClientLike } from '../src/core-client.ts';
+import {
+  AGENT_LABEL_KEY,
+  AGENT_LABEL_VALUE,
+  PEER_LABEL_KEY,
+  PEER_LABEL_VALUE,
+  agentLabels,
+  buildFamily,
+  loadFamily,
+} from '../src/family-core.ts';
+import { createSpawner } from '../src/subagent-spawn.ts';
+import { registerAgentsTool } from '../src/agents-tool.ts';
+import { fakeCore, fakePi, terminalInfo } from './test-utils.ts';
+
+test('agentLabels: every pi-hc Pi is an agent, only roots publish the peer label', () => {
+  assert.deepEqual(agentLabels(true), { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE, [PEER_LABEL_KEY]: PEER_LABEL_VALUE });
+  assert.deepEqual(agentLabels(false), { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE });
+});
+
+test('buildFamily: root lists live children and other live root peers, excluding finished by default', () => {
+  const self = terminalInfo({
+    id: 't1', name: 'master', cwd: '/repo', status: 'working', statusApp: 'pi',
+    labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE, [PEER_LABEL_KEY]: PEER_LABEL_VALUE },
+  });
+  const child = terminalInfo({ id: 't2', parent: 't1', cwd: '/wt', status: 'idle', statusApp: 'pi', labels: agentLabels(false) });
+  const finishedChild = terminalInfo({ id: 't3', parent: 't1', state: 'finished', exitCode: 0, labels: agentLabels(false) });
+  const peer = terminalInfo({ id: 't4', name: 'review', status: 'blocked', statusApp: 'pi', labels: agentLabels(true) });
+  const finishedPeer = terminalInfo({ id: 't5', state: 'finished', labels: agentLabels(true) });
+  const nonAgent = terminalInfo({ id: 't6', labels: {} });
+  const peerChild = terminalInfo({ id: 't7', parent: 't4', labels: agentLabels(false) });
+
+  const family = buildFamily({ self, parent: null, agents: [self, child, finishedChild, peer, finishedPeer, nonAgent, peerChild] });
+  assert.deepEqual(family.self, {
+    address: 't1', name: 'master', cwd: '/repo', parent: null, state: 'live', status: 'working', agent: 'pi', task: null, exit_code: null,
+  });
+  assert.equal(family.parent, null);
+  assert.deepEqual(family.children.map((t) => t.address), ['t2']);
+  assert.deepEqual(family.siblings, []);
+  assert.deepEqual(family.peers.map((t) => t.address), ['t4']);
+  assert.equal(family.peers[0]?.status, 'blocked');
+  assert.equal(family.children[0]?.parent, 't1');
+
+  const all = buildFamily({ self, parent: null, agents: [self, child, finishedChild, peer, finishedPeer], includeFinished: true });
+  assert.deepEqual(all.children.map((t) => t.address), ['t2', 't3']);
+  assert.deepEqual(all.peers.map((t) => t.address), ['t4', 't5']);
+});
+
+test('buildFamily: a worker sees its parent, children and siblings, never peers', () => {
+  const self = terminalInfo({ id: 't2', parent: 't1', status: 'unknown', labels: agentLabels(false) });
+  const parent = terminalInfo({ id: 't1', labels: agentLabels(true) });
+  const sibling = terminalInfo({ id: 't3', parent: 't1', status: 'done', statusApp: 'pi', labels: agentLabels(false) });
+  const child = terminalInfo({ id: 't4', parent: 't2', labels: agentLabels(false) });
+  const peer = terminalInfo({ id: 't9', labels: agentLabels(true) });
+
+  const family = buildFamily({ self, parent, agents: [self, parent, sibling, child, peer] });
+  assert.equal(family.parent?.address, 't1');
+  assert.equal(family.self.status, null, 'an unreported status is omitted, not printed as unknown');
+  assert.deepEqual(family.children.map((t) => t.address), ['t4']);
+  assert.deepEqual(family.siblings.map((t) => t.address), ['t3']);
+  assert.deepEqual(family.peers, []);
+
+  const orphan = buildFamily({ self, parent: null, agents: [self] });
+  assert.equal(orphan.parent, null);
+});
+
+test('loadFamily: queries the agent label on this core and passes --all only with include_finished', async () => {
+  const calls: Array<Record<string, unknown> | undefined> = [];
+  const self = terminalInfo({ id: 't2', parent: 't1', labels: agentLabels(false) });
+  const parent = terminalInfo({ id: 't1', labels: agentLabels(true) });
+  const child = terminalInfo({ id: 't3', parent: 't2', labels: agentLabels(false) });
+  const client = fakeCore({
+    getTerminal: async (id) => (id === 't2' ? self : id === 't1' ? parent : null),
+    listTerminals: async (opts) => { calls.push(opts); return [self, parent, child]; },
+  }) as CoreClientLike;
+  const env = { socketPath: '/tmp/hc-test.sock', terminalId: 't2' };
+
+  const live = await loadFamily(client, env);
+  assert.deepEqual(calls[0], { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } });
+  assert.equal(live.parent?.address, 't1');
+  assert.deepEqual(live.children.map((t) => t.address), ['t3']);
+
+  await loadFamily(client, env, true);
+  assert.deepEqual(calls[1], { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE }, all: true });
+});
+
+test('spawnWorker labels the child as a pi-hc agent without changing placement labels', async () => {
+  const runLabels: Array<Record<string, string> | undefined> = [];
+  const runNoNotify: Array<boolean | undefined> = [];
+  const client = fakeCore({
+    placementLabels: async () => ({ 'herdr.space': 'sp0', 'herdr.tab': 'tb0' }),
+    run: async (opts) => {
+      runLabels.push(opts.labels);
+      runNoNotify.push(opts.noNotify);
+      return terminalInfo({ id: 't2', labels: { ...opts.labels } });
+    },
+  });
+  const spawner = createSpawner({
+    client,
+    env: { socketPath: '/tmp/hc-test.sock', terminalId: 't0' },
+  });
+
+  await spawner.spawnWorker({ desiredTab: null, description: 'Fix  Bug' }, '/w', {}, ['pi']);
+  assert.deepEqual(runLabels[0], {
+    [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
+    'pihc.task': 'Fix Bug',
+  });
+  assert.equal(runNoNotify[0], undefined, 'hc child notes stay enabled for the parent PTY');
+  await spawner.spawnWorker({ desiredTab: 'main' }, '/w', {}, ['pi']);
+  assert.deepEqual(runLabels[1], {
+    'herdr.space': 'sp0',
+    'herdr.tab': 'tb0',
+    [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
+  });
+});
+
+test('agents tool action list returns the local family view and honors include_finished', async () => {
+  const self = terminalInfo({ id: 't0', labels: agentLabels(true), status: 'idle', statusApp: 'pi' });
+  const peer = terminalInfo({ id: 't9', state: 'finished', labels: agentLabels(true) });
+  const child = terminalInfo({ id: 't2', parent: 't0', labels: agentLabels(false) });
+  const listCalls: Array<Record<string, unknown> | undefined> = [];
+  const client = fakeCore({
+    getTerminal: async (id) => (id === 't0' ? self : id === 't2' ? child : null),
+    listTerminals: async (opts) => {
+      listCalls.push(opts);
+      return [self, peer, child];
+    },
+  });
+  const pi = fakePi();
+  registerAgentsTool(pi as never, {
+    client,
+    env: { socketPath: '/tmp/hc-test.sock', terminalId: 't0' },
+  });
+  const execute = pi.tools.get('agents')!.execute!;
+  const live = await execute('tc', { action: 'list' }, undefined, undefined, {}) as {
+    content: Array<{ text: string }>;
+    details: { children: Array<{ address: string }>; peers: unknown[] };
+  };
+  assert.deepEqual(live.details.children.map((t) => t.address), ['t2']);
+  assert.deepEqual(live.details.peers, []);
+  assert.match(live.content[0]!.text, /"address": "t0"/);
+  assert.deepEqual(listCalls[0], { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } });
+
+  const all = await execute('tc', { action: 'list', include_finished: true }, undefined, undefined, {}) as {
+    details: { peers: Array<{ address: string }> };
+  };
+  assert.deepEqual(all.details.peers.map((t) => t.address), ['t9']);
+  assert.deepEqual(listCalls[1], { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE }, all: true });
+});
