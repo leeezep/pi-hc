@@ -6,7 +6,6 @@ import {
   SessionMetricsReader,
   baseAgentMetrics,
   formatAgentTokenStats,
-  formatCreatedClock,
   formatElapsed,
   formatTokens,
 } from '../src/agent-metrics.ts';
@@ -127,17 +126,12 @@ test('formatTokens and footer-style token stats match Pi main footer shapes', ()
   );
 });
 
-test('elapsed and local creation clock formatting', () => {
+test('elapsed formatting', () => {
   assert.equal(formatElapsed(0), '0s');
   assert.equal(formatElapsed(59_999), '59s');
   assert.equal(formatElapsed(65_000), '1m05s');
   assert.equal(formatElapsed(3_725_000), '1h02m');
   assert.equal(formatElapsed(90_061_000), '1d01h');
-  const now = new Date(2026, 11, 17, 15, 4, 5).getTime();
-  const created = new Date(2026, 11, 17, 15, 4, 5).getTime();
-  assert.equal(formatCreatedClock(created, now + 120_000), '15:04:05');
-  assert.equal(formatCreatedClock(new Date(2026, 11, 16, 9, 8, 7).getTime(), now), '12-16 09:08');
-  assert.equal(formatCreatedClock(new Date(2025, 11, 16, 9, 8, 7).getTime(), now), '2025-12-16 09:08');
 });
 
 test('SessionMetricsReader reads incrementally via chunked file.read, follows the branch, and keeps footer totals', async () => {

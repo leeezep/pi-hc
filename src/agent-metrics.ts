@@ -1,5 +1,5 @@
 /**
- * Session-derived metrics for the TUI agent widget: creation/elapsed time, conversation turns,
+ * Session-derived metrics for the TUI agent widget: elapsed time, conversation turns,
  * cumulative token totals, latest cache-hit rate, context usage and model — formatted like Pi's
  * main footer. Session JSONL is scanned incrementally through core `file.read` offset/limit chunks
  * (never a whole-file request), following the latest branch by walking parentId from the newest
@@ -513,24 +513,6 @@ export function formatElapsed(ms: number): string {
   const days = Math.floor(hours / 24);
   const remHours = hours % 24;
   return `${days}d${String(remHours).padStart(2, '0')}h`;
-}
-
-/** Local creation clock: time today, MM-DD HH:MM this year, full date otherwise. */
-export function formatCreatedClock(createdMs: number, nowMs: number): string {
-  const created = new Date(createdMs);
-  const now = new Date(nowMs);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  const clock = `${pad(created.getHours())}:${pad(created.getMinutes())}:${pad(created.getSeconds())}`;
-  if (
-    created.getFullYear() === now.getFullYear()
-    && created.getMonth() === now.getMonth()
-    && created.getDate() === now.getDate()
-  ) {
-    return clock;
-  }
-  const monthDay = `${pad(created.getMonth() + 1)}-${pad(created.getDate())} ${pad(created.getHours())}:${pad(created.getMinutes())}`;
-  if (created.getFullYear() === now.getFullYear()) return monthDay;
-  return `${created.getFullYear()}-${monthDay}`;
 }
 
 /** Footer-style token/cache/context segment, e.g. `↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`. */

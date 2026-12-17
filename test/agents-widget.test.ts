@@ -51,8 +51,8 @@ const metrics = (over: Partial<AgentMetrics> = {}): AgentMetrics => ({
 test('formatAgentWidgetLines: two-line status/metrics rows, model suffix, max lines and hidden when empty', () => {
   assert.equal(formatAgentWidgetLines([]), undefined);
   assert.deepEqual(formatAgentWidgetLines([child()], undefined, now), [
-    't2 [working] fix bug',
-    '  created 15:04:05 · 1m05s · 0 turns',
+    't2(1m05s) [working] fix bug',
+    '  0 turns',
   ]);
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: null, task: null, name: 'worker-1', createdMs: null, turn: 3 })], undefined, now),
@@ -75,15 +75,15 @@ test('formatAgentWidgetLines: two-line status/metrics rows, model suffix, max li
   assert.deepEqual(
     formatAgentWidgetLines([child({ createdMs: created + 55_000, activity: '正在读取 package.json' })], full, created + 175_000),
     [
-      't2 [working] fix bug · 正在读取 package.json',
-      '  created 15:05:00 · 2m00s · 7 turns · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
+      't2(2m00s) [working] fix bug · 正在读取 package.json',
+      '  7 turns · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
     ],
   );
 
   // Completion freezes elapsed at the status change instead of counting idle time.
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: 'done', statusMs: created + 120_000 })], undefined, created + 600_000),
-    ['t2 [done] fix bug', '  created 15:04:05 · 2m00s · 0 turns'],
+    ['t2(2m00s) [done] fix bug', '  0 turns'],
   );
   assert.deepEqual(
     formatAgentWidgetLines(
@@ -91,14 +91,14 @@ test('formatAgentWidgetLines: two-line status/metrics rows, model suffix, max li
       undefined,
       created + 600_000,
     ),
-    ['t2 [done] fix bug', '  created 15:04:05 · 30s · 0 turns'],
+    ['t2(30s) [done] fix bug', '  0 turns'],
   );
 
   const many = Array.from({ length: 7 }, (_, index) => child({ address: `t${index + 2}` }));
   const lines = formatAgentWidgetLines(many, undefined, now)!;
   assert.equal(lines.length, 9);
   assert.equal(lines.at(-1), '  … +3 more');
-  assert.equal(lines.filter((line) => /^t\d+ \[/.test(line)).length, 4);
+  assert.equal(lines.filter((line) => /^t\d+(\([^)]*\))? \[/.test(line)).length, 4);
 });
 
 test('loadLiveChildren: only live direct children carrying the pihc.agent label, with session metrics fields', async () => {
@@ -199,8 +199,8 @@ test('registerAgentsWidget renders session metrics belowEditor, hides when no ch
   assert.equal(widgets.at(-1)?.key, AGENTS_WIDGET_KEY);
   assert.equal(widgets.at(-1)?.placement, 'belowEditor');
   assert.deepEqual(widgets.at(-1)?.content, [
-    't2 [working] task one · 正在读取 package.json',
-    '  created 15:04:05 · 1m05s · 1 turn · ↑1.0k ↓100 R99k CH99.0% 26.1%/384k (auto)',
+    't2(1m05s) [working] task one · 正在读取 package.json',
+    '  1 turn · ↑1.0k ↓100 R99k CH99.0% 26.1%/384k (auto)',
   ]);
   assert.ok(fileReadCalls.every((call) => call.offset !== undefined && call.limit !== undefined));
   assert.ok(fileReadCalls.every((call) => call.limit !== undefined && call.limit <= 401));
@@ -217,8 +217,8 @@ test('registerAgentsWidget renders session metrics belowEditor, hides when no ch
   terminals = [terminalInfo({ id: 't3', parent: 't0', status: 'idle', createdMs: created + 5_000, statusMs: created + 10_000, labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } })];
   await runtime.refresh();
   assert.deepEqual(widgets.at(-1)?.content, [
-    't3 [idle]',
-    '  created 15:04:10 · 5s · 0 turns',
+    't3(5s) [idle]',
+    '  0 turns',
   ]);
 
   await fire(pi, 'session_shutdown');

@@ -1,15 +1,14 @@
 /**
  * Minimal Pi TUI widget listing live direct subagents below the editor, with each child's
- * task/activity, creation/elapsed time, turns and footer-style token/cache/context stats. Herdr
- * itself shows the full app sidebar from hc status; this widget only mirrors the current
- * session's direct children. Elapsed freezes once a child reports a completion state.
+ * elapsed time, task/activity, turns and footer-style token/cache/context stats. Herdr itself
+ * shows the full app sidebar from hc status; this widget only mirrors the current session's
+ * direct children. Elapsed freezes once a child reports a completion state.
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import {
   SessionMetricsReader,
   baseAgentMetrics,
   formatAgentTokenStats,
-  formatCreatedClock,
   formatElapsed,
   type AgentMetrics,
   type MetricsTarget,
@@ -74,16 +73,14 @@ export function formatAgentWidgetLines(
     const detail = child.task || child.name || '';
     const activity = child.activity?.trim() || '';
     const metrics = metricsByAddress?.get(child.address) ?? baseAgentMetrics(metricsTarget(child));
+    const elapsed = metrics.createdAtMs !== null
+      ? formatElapsed(Math.max(0, elapsedEndMs(child, nowMs) - metrics.createdAtMs))
+      : null;
+    const timing = elapsed !== null ? `(${elapsed})` : '';
     const activityPart = activity ? `${detail ? ' · ' : ' '}${activity}` : '';
-    lines.push(`${child.address} [${status}]${detail ? ` ${detail}` : ''}${activityPart}`);
+    lines.push(`${child.address}${timing} [${status}]${detail ? ` ${detail}` : ''}${activityPart}`);
 
-    const parts: string[] = [];
-    if (metrics.createdAtMs !== null) {
-      const created = formatCreatedClock(metrics.createdAtMs, nowMs);
-      const endMs = elapsedEndMs(child, nowMs);
-      parts.push(`created ${created}`, formatElapsed(Math.max(0, endMs - metrics.createdAtMs)));
-    }
-    parts.push(`${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`);
+    const parts: string[] = [`${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`];
     const stats = formatAgentTokenStats(metrics);
     if (stats) parts.push(stats);
     lines.push(`  ${parts.join(' · ')}`);
