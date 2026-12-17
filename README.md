@@ -76,6 +76,7 @@ Development checks:
 
 ```sh
 npm install --ignore-scripts
+npm run lint         # oxlint
 npm test             # typecheck + node --test
 ```
 

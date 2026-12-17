@@ -76,6 +76,7 @@ docs/INSTALL.md      安装与使用说明
 
 ```sh
 npm install --ignore-scripts
+npm run lint         # oxlint
 npm test             # typecheck + node --test
 ```
 

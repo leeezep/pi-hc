@@ -165,7 +165,7 @@ export function registerTerminalTool(pi: TerminalPi, deps: TerminalDeps): void {
   // a master that exits without closing them leaks live shell terminals. Session SWITCH never fires this
   // event, so switching branches cannot kill shells that session_start replays from the registry.
   scoped.on('session_shutdown', async () => {
-    idleReminderTimer && clearTimeout(idleReminderTimer);
+    if (idleReminderTimer) clearTimeout(idleReminderTimer);
     idleReminderTimer = null;
     const open = terminals.filter((t) => t.status === 'open');
     if (open.length === 0) return;
