@@ -8,6 +8,10 @@ pi shows the entries newer than your last seen version under "Extension Updates"
 
 - Clarified sibling-worker coordination in the `agents` and `hc_agent` prompts: sibling workers can discover and message each other with `agents action list` + `send`, `agents action read` cannot read a sibling transcript, and the master decides whether a task should involve a sibling's direct children (stating the route in the worker prompt when needed).
 
+### Removed
+
+- Removed the `terminal` tool, its terminal-core/options modules and terminal-specific environment variables (`PI_HC_TERMINAL_PROMPT`, `PI_HC_TERM_IDLE_MS`, `PI_HC_TERM_GRACE_MS`, `PI_HC_TERM_READ_MAX`); pi-hc now registers agent-related tools plus `ask_user_question`.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added

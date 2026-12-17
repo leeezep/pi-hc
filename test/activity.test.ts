@@ -18,8 +18,10 @@ test('resolveLocale defaults to Chinese and only switches to English when asked'
 test('noHerdrWarning defaults to Chinese and switches to English with the locale', () => {
   assert.match(noHerdrWarning('zh'), /未检测到 Herdr\/hc 环境/);
   assert.match(noHerdrWarning('zh'), /hc_agent/);
+  assert.doesNotMatch(noHerdrWarning('zh'), /agents、terminal/);
   assert.match(noHerdrWarning('en'), /Herdr\/hc environment not detected/);
   assert.match(noHerdrWarning('en'), /hc_agent/);
+  assert.doesNotMatch(noHerdrWarning('en'), /agents, terminal/);
 });
 
 test('describeToolActivity translates tool calls into compact zh/en phrases', () => {

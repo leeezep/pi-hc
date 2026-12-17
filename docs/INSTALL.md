@@ -26,11 +26,10 @@ pi -e /path/to/pi-hc/src/index.ts
 
 ## 使用
 
-1. 启动 herdr-core，打开一个终端（`hc run --bg pi` 或 Herdr app 新建终端），在终端里运行 `pi`。扩展检测到 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET` 后开始工作；未检测到时会给出 warning，且不注册 `hc_agent`、`agents`、`terminal` 工具和 widget（仅保留不依赖 herdr 的 `ask_user_question`）。
+1. 启动 herdr-core，打开一个终端（`hc run --bg pi` 或 Herdr app 新建终端），在终端里运行 `pi`。扩展检测到 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET` 后开始工作；未检测到时会给出 warning，且不注册 `hc_agent`、`agents` 工具和 widget（仅保留不依赖 herdr 的 `ask_user_question`）。
 2. 可用工具：
    - `agents`：`list` / `ls` / `send` / `read` / `renew` / `stop` / `rm`。消息通过 hc `terminal.send` 进入目标 PTY（带 `<hc from="...">`）；兄弟 worker 可用 `list` + `send` 互相协作，`read` 不能读取兄弟 transcript（只支持直系子代理或 peer）；`read` 通过 core `file.read` 分块读取 transcript，失败回退屏幕。
    - `hc_agent`（配合 Herdr）：`spawn` / `resume` / `list` / `help`。`spawn` 在 herdr-core 子终端里启动隔离 Pi 会话（Herdr app 将其列在当前 agent 下或指定 tab 中），通过 hc `terminal.send` 发送初始任务；worker 用 `agents action send` 汇报。`spawn` 可选 `model` 选择模型；追加 `:level` 后缀（`off`…`max`，例如 `provider/model:high` 或 `:high`）覆盖 profile 的 `thinking` 默认值。没有后缀时使用 profile 默认值，否则继承父会话模型/thinking。可选 `contextWindow`（正整数 token）覆盖该子会话的上下文窗口。模型、thinking 和 contextWindow 均写入历史并在 `resume` 时恢复。worker 可用 `agents action list`/`send` 发现并联系兄弟 worker（兄弟之间不能互相 `read`）；主 agent 根据用户任务判断是否需要访问兄弟代理的直系子代理，如需则在任务 prompt 中说明协作路径。
-   - `terminal`：core 终端里的持久 shell（`open` / `send` / `wait` / `read` / `signal` / `close` / `list`）。
    - `ask_user_question`：交互式提问，阻塞时由 Pi 原生 OSC 7501 标记 blocked。
 3. 子 agent 用 `pihc.agent=1`、`pihc.task` 标记；root Pi 带 `pihc.peer=1`。不指定 `tab` 时 Herdr app 将其列为父 agent 下的 sub-agent；指定 `tab` 才放入对应 tab。
 4. Pi TUI 编辑器下方有一个轻量 widget，列出当前存活的直系 subagent：第一行 `<地址>(<耗时>) [<状态>] <任务> · <当前行为>`；第二行显示对话轮数（用户消息轮次）、工具调用步数以及主 footer 同格式的 token/缓存/上下文统计，例如 `t2(4m37s) [done] check package metadata` / `3 turns · 12 steps · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`。worker 在关键节点通过 `pihc.activity` 标签发布当前行为，默认中文，`PI_HC_LANG=en` 可切换英文；任务完成后已运行时长冻结。上下文窗口覆盖通过 `pihc.context-window` 标签同时影响压缩阈值与 widget 统计，统计中的 `(auto)` 对应 Pi 自动压缩指示器。Herdr app 侧边栏展示完整状态。
@@ -70,9 +69,6 @@ tools: read, grep, find, ls
 
 ## 环境变量
 
-- `PI_HC_TERMINAL_PROMPT`：覆盖终端 shell 类型（`bash`/`zsh`/`fish`/`powershell`/`pwsh`）。
-- `PI_HC_TERM_IDLE_MS`、`PI_HC_TERM_GRACE_MS`：终端闲置提醒阈值。
-- `PI_HC_TERM_READ_MAX`：`terminal read` 最大输出字符数。
 - `PI_HC_TRACE`：将 `swallow` 捕获的诊断写到 stderr。
 - `PI_HC_LANG`：worker 行为文案与启动 warning 语言，默认 `zh`；设为 `en` 使用英文。
 - `PI_HC_CONTEXT_WINDOW`：仅供子进程使用的上下文窗口覆盖（tokens），由 `hc_agent spawn` 的 `contextWindow` 参数通过 `terminal.run` 传给该子终端；不修改本地 `settings.json`、`models.json` 或 shell 环境。
@@ -83,7 +79,7 @@ tools: read, grep, find, ls
 - worker 目前不注册 `hc_agent` 工具（禁用嵌套委派），通过 `agents` 汇报和协作。
 - `terminal.send` 目标处于 blocked 时会拒绝发送；自动通知是尽力而为。
 - TUI widget 每 1.5 秒通过 core `terminal.list` 刷新子列表，并通过 core `file.read` 的 `offset`/`limit` 分块增量读取子会话 JSONL 计算指标；RPC/print 模式不显示。
-- 已裁剪：todo、写锁、worktree/isolate、JEV/模型路由、compaction/observation、efficiency 日志、旧 pipe/poller。
+- 已裁剪：todo、写锁、worktree/isolate、JEV/模型路由、compaction/observation、efficiency 日志、旧 pipe/poller、`terminal` 工具。
 
 ## 测试
 

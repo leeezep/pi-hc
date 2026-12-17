@@ -2,8 +2,8 @@
  * pi-hc extension entry point (lightweight local herdr integration).
  *
  * Keeps: hc core client, local agent family + `agents` tool, hc PTY messaging, health notices,
- * chunked transcript reads, agent profiles, subagent spawn/resume, the resident terminal tool,
- * ask_user_question, and a minimal TUI widget listing live direct subagents.
+ * chunked transcript reads, agent profiles, subagent spawn/resume, ask_user_question, and a
+ * minimal TUI widget listing live direct subagents.
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { fileURLToPath } from 'node:url';
@@ -37,7 +37,6 @@ import {
 import { agentLabels, CONTEXT_WINDOW_LABEL_KEY } from './family-core.ts';
 import { registerHealth } from './health.ts';
 import { noHerdrWarning } from './i18n.ts';
-import { registerTerminalTool } from './plugins/terminal.ts';
 import { bareSessionId } from './session-utils.ts';
 import { registerSubagentTool } from './subagent-tool.ts';
 import {
@@ -91,7 +90,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
         getSessionId: () => sessionId,
         getAgentLaunch: () => agentProfile.getScope(),
       });
-      registerTerminalTool(pi as never, { client, env });
       registerAgentsWidget(pi, { client, env });
     } else {
       registerActivity(pi, { client });

@@ -29,7 +29,7 @@ test('index outside a core terminal registers only ask_user_question and profile
   assert.equal(notices.length, 1, 'missing Herdr warning is emitted once per startup');
 }));
 
-test('index master inside a core terminal registers agents, hc_agent, terminal, widget and community labels; worker omits hc_agent/terminal', withCleanup(async (cleanup) => {
+test('index master inside a core terminal registers agents, hc_agent and widget; worker omits hc_agent', withCleanup(async (cleanup) => {
   const env = cleanup.env();
   env.set('HC_TERMINAL_ID', 't0');
   env.set('HC_TERMINAL_SOCKET', '/tmp/pi-hc-no-such-core.sock');
@@ -46,7 +46,7 @@ test('index master inside a core terminal registers agents, hc_agent, terminal, 
   };
   const master = fakePi();
   await index(master as never);
-  assert.deepEqual([...master.tools.keys()].sort(), ['agents', 'ask_user_question', 'hc_agent', 'terminal']);
+  assert.deepEqual([...master.tools.keys()].sort(), ['agents', 'ask_user_question', 'hc_agent']);
   await fire(master, 'session_start', { reason: 'startup' }, ctx);
   await fire(master, 'session_shutdown');
 

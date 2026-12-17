@@ -77,12 +77,6 @@ export interface RunOptions {
   noNotify?: boolean;
 }
 
-export type WaitFailureReason = 'timeout' | 'unavailable';
-
-export type WaitForOutputResult =
-  | { matched: true }
-  | { matched: false; reason: WaitFailureReason };
-
 export interface ReadBuffer {
   text: string;
   /** False when part of what was asked for may be missing (a full-screen app read while working). */
@@ -186,7 +180,6 @@ export interface CoreClientLike {
   fileRead(path: string, opts?: FileReadOptions): Promise<FileReadResult>;
   /** This terminal's children (workers, shells it started), kept live by one event subscription. */
   watchChildren(): WorkerWatch;
-  waitForOutput(id: string, text: string, timeoutMs: number): Promise<WaitForOutputResult>;
   kill(id: string): Promise<void>;
   /** Remove a finished terminal; a missing one is not an error. */
   remove(id: string): Promise<void>;
@@ -271,14 +264,13 @@ export class NoopCoreClient implements CoreClientLike {
   async placementLabels(): Promise<Record<string, string>> { return {}; }
   async getTerminal(): Promise<null> { return null; }
   async listTerminals(): Promise<TerminalInfo[]> { return []; }
-  async run(): Promise<TerminalInfo> { throw new Error('subagents and terminals require running inside a herdr-core terminal'); }
+  async run(): Promise<TerminalInfo> { throw new Error('subagents require running inside a herdr-core terminal'); }
   async send(): Promise<void> {}
   async keys(): Promise<void> {}
   async interrupt(): Promise<InterruptOutcome> { return 'unknown'; }
   async read(): Promise<ReadBuffer> { return { text: '', complete: false }; }
   async fileRead(): Promise<FileReadResult> { return { text: '', first: 1, last: 0, lines: 0 }; }
   watchChildren(): WorkerWatch { return NOOP_WATCH; }
-  async waitForOutput(): Promise<WaitForOutputResult> { return { matched: false, reason: 'unavailable' }; }
   async kill(): Promise<void> {}
   async remove(): Promise<void> {}
   async serverVersion(): Promise<null> { return null; }
@@ -555,7 +547,6 @@ export class CoreWatch implements WorkerWatch {
 /* ── Implementation ──────────────────────────────────────────────────── */
 
 /** Slack over a server-side wait before the client gives up on the socket. */
-const WAIT_SLACK_MS = 10_000;
 
 export class CoreClient implements CoreClientLike {
   readonly available = true;
@@ -726,23 +717,6 @@ export class CoreClient implements CoreClientLike {
   watchChildren(): WorkerWatch {
     this.watch ??= new CoreWatch(this.env);
     return this.watch;
-  }
-
-  async waitForOutput(id: string, text: string, timeoutMs: number): Promise<WaitForOutputResult> {
-    try {
-      const result = (await this.request('terminal.wait', {
-        terminal: id,
-        caller: this.env.terminalId,
-        output: text,
-        timeout: Math.max(1, timeoutMs) / 1000,
-      }, timeoutMs + WAIT_SLACK_MS)) as { ended?: boolean; reason?: string } | null;
-      if (result?.reason === 'output') return { matched: true };
-      if (!result || result.ended === false || result.reason === 'timeout') return { matched: false, reason: 'timeout' };
-      return { matched: false, reason: 'unavailable' };
-    } catch (err) {
-      if (err instanceof CoreError) return { matched: false, reason: 'unavailable' };
-      throw err;
-    }
   }
 
   async kill(id: string): Promise<void> {
