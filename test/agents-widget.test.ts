@@ -1,4 +1,4 @@
-/** TUI widget: metric rows, live-child filtering, below-editor widget updates and cleanup. */
+/** TUI widget: FleetView-style rows, placement config, live-child filtering and cleanup. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentMetrics } from '../src/agent-metrics.ts';
@@ -8,6 +8,8 @@ import {
   formatAgentWidgetLines,
   loadLiveChildren,
   registerAgentsWidget,
+  resolveWidgetPlacement,
+  widgetPlacementFromSettings,
   type LiveChild,
 } from '../src/agents-widget.ts';
 import { SESSION_FILE_LABEL_KEY, SESSION_ID_LABEL_KEY } from '../src/transcript-core.ts';
@@ -50,19 +52,19 @@ const metrics = (over: Partial<AgentMetrics> = {}): AgentMetrics => ({
   ...over,
 });
 
-test('formatAgentWidgetLines: two-line status/metrics rows, model suffix, max lines and hidden when empty', () => {
+test('formatAgentWidgetLines: FleetView-style summary and static rows, model suffix, max lines and hidden when empty', () => {
   assert.equal(formatAgentWidgetLines([]), undefined);
   assert.deepEqual(formatAgentWidgetLines([child()], undefined, now), [
-    't2(1m05s) [working] fix bug',
-    '  0 turns · 0 steps',
+    '  1 active agent · 1 subagent',
+    '    t2 · working · fix bug · 1m05s · 0 turns · 0 steps',
   ]);
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: null, task: null, name: 'worker-1', createdMs: null, turn: 3 })], undefined, now),
-    ['t2 [unknown] worker-1', '  3 turns · 0 steps'],
+    ['  1 active agent · 1 subagent', '    t2 · unknown · worker-1 · 3 turns · 0 steps'],
   );
   assert.deepEqual(
     formatAgentWidgetLines([child()], new Map<string, AgentMetrics>([['t2', metrics({ steps: 1 })]]), now),
-    ['t2(1m05s) [working] fix bug', '  0 turns · 1 step'],
+    ['  1 active agent · 1 subagent', '    t2 · working · fix bug · 1m05s · 0 turns · 1 step'],
   );
 
   const full = new Map<string, AgentMetrics>([[
@@ -82,15 +84,15 @@ test('formatAgentWidgetLines: two-line status/metrics rows, model suffix, max li
   assert.deepEqual(
     formatAgentWidgetLines([child({ createdMs: created + 55_000, activity: '正在读取 package.json' })], full, created + 175_000),
     [
-      't2(2m00s) [working] fix bug · 正在读取 package.json',
-      '  7 turns · 12 steps · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
+      '  1 active agent · 1 subagent',
+      '    t2 · working · fix bug · 正在读取 package.json · 2m00s · 7 turns · 12 steps · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
     ],
   );
 
   // Completion freezes elapsed at the status change instead of counting idle time.
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: 'done', statusMs: created + 120_000 })], undefined, created + 600_000),
-    ['t2(2m00s) [done] fix bug', '  0 turns · 0 steps'],
+    ['  0 active agents · 1 subagent', '    t2 · done · fix bug · 2m00s · 0 turns · 0 steps'],
   );
   assert.deepEqual(
     formatAgentWidgetLines(
@@ -98,14 +100,14 @@ test('formatAgentWidgetLines: two-line status/metrics rows, model suffix, max li
       undefined,
       created + 600_000,
     ),
-    ['t2(30s) [done] fix bug', '  0 turns · 0 steps'],
+    ['  0 active agents · 1 subagent', '    t2 · done · fix bug · 30s · 0 turns · 0 steps'],
   );
 
-  const many = Array.from({ length: 7 }, (_, index) => child({ address: `t${index + 2}` }));
+  const many = Array.from({ length: 11 }, (_, index) => child({ address: `t${index + 2}` }));
   const lines = formatAgentWidgetLines(many, undefined, now)!;
-  assert.equal(lines.length, 9);
+  assert.equal(lines.length, 10);
   assert.equal(lines.at(-1), '  … +3 more');
-  assert.equal(lines.filter((line) => /^t\d+(\([^)]*\))? \[/.test(line)).length, 4);
+  assert.equal(lines.filter((line) => /^    t\d+ · /.test(line)).length, 8);
 });
 
 test('loadLiveChildren: only live direct children carrying the pihc.agent label, with session metrics fields', async () => {
@@ -149,7 +151,7 @@ test('loadLiveChildren: only live direct children carrying the pihc.agent label,
   assert.deepEqual(calls[0], { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } });
 });
 
-test('registerAgentsWidget renders session metrics belowEditor, hides when no child remains and clears on shutdown', async () => {
+test('registerAgentsWidget renders session metrics aboveEditor by default, hides when no child remains and clears on shutdown', async () => {
   const env = { socketPath: '/tmp/hc.sock', terminalId: 't0' };
   const sessionLines = [
     { type: 'session', version: 3, id: 'sess-1', timestamp: '2026-12-17T07:04:05.000Z', cwd: '/repo' },
@@ -207,10 +209,10 @@ test('registerAgentsWidget renders session metrics belowEditor, hides when no ch
   await fire(pi, 'session_start', {}, ctx);
   await runtime.refresh();
   assert.equal(widgets.at(-1)?.key, AGENTS_WIDGET_KEY);
-  assert.equal(widgets.at(-1)?.placement, 'belowEditor');
+  assert.equal(widgets.at(-1)?.placement, 'aboveEditor');
   assert.deepEqual(widgets.at(-1)?.content, [
-    't2(1m05s) [working] task one · 正在读取 package.json',
-    '  1 turn · 0 steps · ↑1.0k ↓100 R99k CH99.0% 39.1%/256k (auto)',
+    '  1 active agent · 1 subagent',
+    '    t2 · working · task one · 正在读取 package.json · 1m05s · 1 turn · 0 steps · ↑1.0k ↓100 R99k CH99.0% 39.1%/256k (auto)',
   ]);
   assert.ok(fileReadCalls.every((call) => call.offset !== undefined && call.limit !== undefined));
   assert.ok(fileReadCalls.every((call) => call.limit !== undefined && call.limit <= 401));
@@ -227,11 +229,36 @@ test('registerAgentsWidget renders session metrics belowEditor, hides when no ch
   terminals = [terminalInfo({ id: 't3', parent: 't0', status: 'idle', createdMs: created + 5_000, statusMs: created + 10_000, labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } })];
   await runtime.refresh();
   assert.deepEqual(widgets.at(-1)?.content, [
-    't3(5s) [idle]',
-    '  0 turns · 0 steps',
+    '  0 active agents · 1 subagent',
+    '    t3 · idle · 5s · 0 turns · 0 steps',
   ]);
 
   await fire(pi, 'session_shutdown');
   assert.equal(widgets.at(-1)?.content, undefined);
+  runtime.stop();
+});
+
+test('widget placement config defaults to aboveEditor and supports belowEditor', async () => {
+  assert.equal(resolveWidgetPlacement(undefined), 'aboveEditor');
+  assert.equal(resolveWidgetPlacement('belowEditor'), 'belowEditor');
+  assert.equal(resolveWidgetPlacement('invalid'), 'aboveEditor');
+  assert.equal(widgetPlacementFromSettings(undefined), 'aboveEditor');
+  assert.equal(widgetPlacementFromSettings({ 'pi-hc': { widgetPlacement: 'belowEditor' } }), 'belowEditor');
+  assert.equal(widgetPlacementFromSettings({ 'pi-hc': { widgetPlacement: 'bad' } }), 'aboveEditor');
+
+  const env = { socketPath: '/tmp/hc.sock', terminalId: 't0' };
+  const client = fakeCore({
+    listTerminals: async () => [terminalInfo({ id: 't2', parent: 't0', status: 'working', labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } })],
+  });
+  const pi = fakePi();
+  pi.settings['pi-hc'] = { widgetPlacement: 'belowEditor' };
+  const widgets: Array<{ placement?: string }> = [];
+  const runtime = registerAgentsWidget(pi as never, { client, env, refreshMs: null, now: () => now });
+  await fire(pi, 'session_start', {}, {
+    ui: { setWidget: (_key: string, _content: string[] | undefined, options?: { placement?: string }) => { widgets.push({ ...(options ?? {}) }); } },
+  });
+  await runtime.refresh();
+  assert.equal(widgets.at(-1)?.placement, 'belowEditor');
+  await fire(pi, 'session_shutdown');
   runtime.stop();
 });

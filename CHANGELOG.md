@@ -4,8 +4,13 @@ pi shows the entries newer than your last seen version under "Extension Updates"
 
 ## [Unreleased]
 
+### Added
+
+- New `pi-hc.widgetPlacement` Pi setting (`aboveEditor` default, `belowEditor` optional) to choose where the TUI subagent widget is rendered.
+
 ### Changed
 
+- Reworked the TUI widget into a FleetView-style static summary and one-line child rows (`<address> · <status> · <task> · <activity> · <elapsed> · <turns> · <steps> · <token/cache/context stats>`) without interactive navigation or actions; it now renders above the editor by default.
 - Clarified sibling-worker coordination in the `agents` and `hc_agent` prompts: sibling workers can discover and message each other with `agents action list` + `send`, `agents action read` cannot read a sibling transcript, and the master decides whether a task should involve a sibling's direct children (stating the route in the worker prompt when needed).
 
 ### Removed

@@ -1,6 +1,8 @@
 /**
- * Minimal Pi TUI widget listing live direct subagents below the editor, with each child's
- * elapsed time, task/activity, turns, tool-call steps and footer-style token/cache/context stats. Herdr itself
+ * Minimal FleetView-style static Pi TUI widget listing live direct subagents. It sits above the
+ * editor by default (configurable with pi-hc.widgetPlacement) and shows a compact summary line
+ * plus one static row per child with elapsed time, task/activity, turns, tool-call steps and
+ * footer-style token/cache/context stats. No interactive navigation or actions. Herdr itself
  * shows the full app sidebar from hc status; this widget only mirrors the current session's
  * direct children. Elapsed freezes once a child reports a completion state.
  */
@@ -29,8 +31,10 @@ import {
 
 export const AGENTS_WIDGET_KEY = 'pi-hc-agents';
 export const AGENTS_WIDGET_REFRESH_MS = 1_500;
-/** Pi truncates widgets at 10 lines; 5 two-line children fit exactly. */
-const MAX_WIDGET_CHILDREN = 5;
+export type WidgetPlacement = 'aboveEditor' | 'belowEditor';
+export const DEFAULT_WIDGET_PLACEMENT: WidgetPlacement = 'aboveEditor';
+/** Pi truncates string-array widgets at 10 lines: header + up to 9 rows, or 8 rows + overflow. */
+const MAX_WIDGET_LINES = 10;
 
 export interface LiveChild extends FamilyTerminal {
   createdMs: number | null;
@@ -61,17 +65,25 @@ function metricsTarget(child: LiveChild): MetricsTarget {
   };
 }
 
-/** Compact lines for the TUI; undefined hides the widget when no child is alive. */
+function isActiveChild(child: LiveChild): boolean {
+  if (child.state === 'finished') return false;
+  return child.status !== 'done' && child.status !== 'idle' && child.status !== 'error';
+}
+
+/** FleetView-style static lines; undefined hides the widget when no child is alive. */
 export function formatAgentWidgetLines(
   children: readonly LiveChild[],
   metricsByAddress?: ReadonlyMap<string, AgentMetrics>,
   nowMs = Date.now(),
 ): string[] | undefined {
   if (children.length === 0) return undefined;
-  const shown = children.length <= MAX_WIDGET_CHILDREN
+  const shown = children.length <= MAX_WIDGET_LINES - 1
     ? children
-    : children.slice(0, MAX_WIDGET_CHILDREN - 1);
-  const lines: string[] = [];
+    : children.slice(0, MAX_WIDGET_LINES - 2);
+  const active = children.filter(isActiveChild).length;
+  const lines: string[] = [
+    `  ${active} active ${active === 1 ? 'agent' : 'agents'} · ${children.length} ${children.length === 1 ? 'subagent' : 'subagents'}`,
+  ];
   for (const child of shown) {
     const status = child.status ?? (child.state === 'finished' ? 'finished' : 'unknown');
     const detail = child.task || child.name || '';
@@ -80,22 +92,33 @@ export function formatAgentWidgetLines(
     const elapsed = metrics.createdAtMs !== null
       ? formatElapsed(Math.max(0, elapsedEndMs(child, nowMs) - metrics.createdAtMs))
       : null;
-    const timing = elapsed !== null ? `(${elapsed})` : '';
-    const activityPart = activity ? `${detail ? ' · ' : ' '}${activity}` : '';
-    lines.push(`${child.address}${timing} [${status}]${detail ? ` ${detail}` : ''}${activityPart}`);
 
-    const parts: string[] = [
-      `${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`,
-      `${metrics.steps} ${metrics.steps === 1 ? 'step' : 'steps'}`,
-    ];
+    const details: string[] = [];
+    if (elapsed !== null) details.push(elapsed);
+    details.push(`${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`);
+    details.push(`${metrics.steps} ${metrics.steps === 1 ? 'step' : 'steps'}`);
     const stats = formatAgentTokenStats(metrics);
-    if (stats) parts.push(stats);
-    lines.push(`  ${parts.join(' · ')}`);
+    if (stats) details.push(stats);
+
+    const left = [child.address, status, detail, activity].filter(Boolean).join(' · ');
+    lines.push(`    ${left} · ${details.join(' · ')}`);
   }
   if (children.length > shown.length) {
     lines.push(`  … +${children.length - shown.length} more`);
   }
   return lines;
+}
+
+export function resolveWidgetPlacement(value: unknown): WidgetPlacement {
+  return typeof value === 'string' && value.trim() === 'belowEditor' ? 'belowEditor' : DEFAULT_WIDGET_PLACEMENT;
+}
+
+/** Resolve optional `pi-hc.widgetPlacement` from Pi's merged settings. */
+export function widgetPlacementFromSettings(settings: unknown): WidgetPlacement {
+  if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) return DEFAULT_WIDGET_PLACEMENT;
+  const section = (settings as Record<string, unknown>)['pi-hc'];
+  if (section === null || typeof section !== 'object' || Array.isArray(section)) return DEFAULT_WIDGET_PLACEMENT;
+  return resolveWidgetPlacement((section as Record<string, unknown>).widgetPlacement);
 }
 
 export async function loadLiveChildren(
@@ -143,12 +166,13 @@ export interface AgentsWidgetRuntime {
 }
 
 export function registerAgentsWidget(
-  pi: Pick<ExtensionAPI, 'on'>,
+  pi: Pick<ExtensionAPI, 'on'> & { getSettings?: () => unknown },
   deps: AgentsWidgetDeps,
 ): AgentsWidgetRuntime {
   const refreshMs = deps.refreshMs === undefined ? AGENTS_WIDGET_REFRESH_MS : deps.refreshMs;
   const now = deps.now ?? (() => Date.now());
   let ui: WidgetUi | null = null;
+  let placement: WidgetPlacement = DEFAULT_WIDGET_PLACEMENT;
   let registry: ModelLookupRegistry | null = null;
   let timer: NodeJS.Timeout | null = null;
   let stopped = true;
@@ -172,10 +196,18 @@ export function registerAgentsWidget(
     }
   }
 
+  function readPlacement(): WidgetPlacement {
+    try {
+      return widgetPlacementFromSettings(pi.getSettings?.());
+    } catch {
+      return DEFAULT_WIDGET_PLACEMENT;
+    }
+  }
+
   function setWidget(lines: string[] | undefined): void {
     if (!ui || typeof ui.setWidget !== 'function') return;
     try {
-      ui.setWidget(AGENTS_WIDGET_KEY, lines, { placement: 'belowEditor' });
+      ui.setWidget(AGENTS_WIDGET_KEY, lines, { placement });
     } catch {
       /* Older pi or RPC/print mode may lack widget support. */
     }
@@ -235,6 +267,7 @@ export function registerAgentsWidget(
 
   subscribe('session_start', (_event: unknown, ctx: unknown) => {
     captureContext(ctx);
+    placement = readPlacement();
     stopped = false;
     lastSignature = null;
     void refresh();
