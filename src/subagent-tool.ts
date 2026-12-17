@@ -61,7 +61,6 @@ import {
 } from './agent-policy.ts';
 import { deliverAgentMessage } from './message-journal.ts';
 import {
-  CapacityLimitError,
   DEFAULT_MAX_ACTIVE_SUBAGENTS,
   configuredMaxActiveSubagents,
   reserveCapacity,
@@ -76,8 +75,9 @@ type ToolParams = Record<string, unknown> | undefined;
 
 const SUBAGENT_DESCRIPTION =
   'hc_agent (works with Herdr): delegate a self-contained task to a Pi worker in a herdr-core child terminal (separate context; a human can watch or talk to it in the Herdr app). '
-  + 'Actions: spawn | resume | list | help. Optional model selects the worker model; append a :level suffix (off/minimal/low/medium/high/xhigh/max, e.g. provider/model:high or :high) to override the profile thinking default. Choose the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Optional contextWindow overrides the selected model\'s context window (tokens) for the child and its compaction/usage stats. The initial prompt and all replies go through hc PTY send; the worker reports back with agents action send. '
-  + 'Use agents action read/list/stop/rm/renew to supervise children. Workers can coordinate with sibling workers via agents action list + agents action send, but siblings cannot read each other\'s transcripts with agents action read. You (the master) decide whether the task needs a sibling\'s direct children; if so, state the route in the worker prompt because those workers are outside the child\'s family view.';
+  + 'Actions: spawn | resume | fork | list | help. Optional model selects the worker model; append a :level suffix (off/minimal/low/medium/high/xhigh/max, e.g. provider/model:high or :high) to override the profile thinking default. Choose the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Optional contextWindow overrides the selected model\'s context window (tokens) for the child and its compaction/usage stats. The initial prompt and all replies go through hc PTY send; the worker reports back with agents action send. '
+  + 'Use agents action read/list/stop/rm/renew to supervise children. Workers can coordinate with sibling workers via agents action list + agents action send, but siblings cannot read each other\'s transcripts with agents action read. You (the master) decide whether the task needs a sibling\'s direct children; if so, state the route in the worker prompt because those workers are outside the child\'s family view. '
+  + 'Active-subagent capacity is a soft advisory (default 8 live descendants in the top-level root tree; the root does not consume a slot). Exceeding it never blocks spawn/resume/fork: the tool returns a warning so the agent can inform the user and decide whether to continue; an explicit user request at the root to create more workers must still be honored.';
 const SUBAGENT_MANUAL = [
   'hc_agent manual',
   '',
@@ -89,12 +89,25 @@ const SUBAGENT_MANUAL = [
   '',
   'Worker coordination — workers see siblings with agents action list and can message them with agents action send; agents action read cannot read a sibling transcript (only direct children and peers). A sibling\'s direct children are outside a worker\'s family view: decide from the user task whether that coordination is needed, and if so state the route in the worker prompt.',
   '',
+  'Capacity — pi-hc.maxActiveSubagents (default 8, PI_HC_MAX_ACTIVE_SUBAGENTS override) is a soft advisory shared by all agents in the top-level root tree; the root is not counted. At or above the soft limit, spawn/resume/fork still succeed and include a capacity warning. Tell the user and decide whether further delegation is appropriate; do not refuse an explicit root user request to create more agents.',
+  '',
   'resume — `taskId`: revive a collected task from the history ledger in a new child terminal (pi --session); profile tools/context flags are restored from the launch identity. Refuses if the master session itself or if the profile definition changed after spawn.',
   '',
   'list — live direct children with address, status, task and session file. Use `agents action list` for the full local family (parent, siblings, peers).',
   '',
   'History rows live under ~/.pi/agent/pi-hc/history/<cwd>/history.jsonl.',
 ].join('\n');
+
+function capacityDetails(reservation: CapacityReservation) {
+  return {
+    root: reservation.root,
+    limit: reservation.limit,
+    soft: true,
+    running: reservation.runningAfter,
+    exceeded: reservation.exceeded,
+    ...(reservation.warning ? { warning: reservation.warning } : {}),
+  };
+}
 
 function flattenToolParams(params: ToolParams): ToolParams {
   if (!params) return params;
@@ -437,6 +450,7 @@ export function registerSubagentTool(
         ...(maxTurns !== null ? [`maxTurns ${maxTurns} (one-time notice; no kill)`] : []),
         ...(maxSteps !== null ? [`maxSteps ${maxSteps} (one-time notice; no kill)`] : []),
         ...(forkFile ? [`forked from ${forkFile}`] : []),
+        ...(reservation.warning ? [`[pi-hc soft capacity] ${reservation.warning}`] : []),
       ];
       return {
         content: [{ type: 'text', text: lines.join('\n') }],
@@ -446,17 +460,11 @@ export function registerSubagentTool(
           readOnly: depthPolicy(agentProfile).readOnly,
           receipt,
           ...(forkFile ? { forkedFrom: forkFile } : {}),
-          capacity: { root: reservation.root, limit: maxActive },
+          capacity: capacityDetails(reservation),
         },
       };
     } catch (error) {
       if (paneId) await cleanupPane(paneId);
-      if (error instanceof CapacityLimitError) {
-        return {
-          content: [{ type: 'text', text: `Error: ${error.code}: ${error.message}` }],
-          details: { error: { code: error.code, message: error.message }, capacity: error.snapshot },
-        };
-      }
       return toolError(`Error: failed to spawn hc_agent "${description}": ${(error as Error).message}`);
     } finally {
       reservation?.release();
@@ -596,23 +604,17 @@ export function registerSubagentTool(
         revivedFrom: latest.paneId,
       }));
       return {
-        content: [{ type: 'text', text: `resumed subagent ${subRef({ paneId, slug: latest.slug })} from task ${taskId} (${resumeFile ? 'session restored' : 'session file missing; fresh conversation'})${contextWindow !== null ? ` · contextWindow ${contextWindow} tokens` : ''}${storedThinking ? ` · thinking ${storedThinking}` : ''}${storedModel ? ` · model ${storedModel}` : ''}.` }],
+        content: [{ type: 'text', text: `resumed subagent ${subRef({ paneId, slug: latest.slug })} from task ${taskId} (${resumeFile ? 'session restored' : 'session file missing; fresh conversation'})${contextWindow !== null ? ` · contextWindow ${contextWindow} tokens` : ''}${storedThinking ? ` · thinking ${storedThinking}` : ''}${storedModel ? ` · model ${storedModel}` : ''}.${reservation.warning ? `\n[pi-hc soft capacity] ${reservation.warning}` : ''}` }],
         details: {
           paneId, taskId, slug: latest.slug ?? null, contextWindow, model: storedModel, thinking: storedThinking,
           maxTurns, maxSteps, sessionFile, sessionRestored: resumeFile !== null,
           depth: launch?.depth ?? 1,
           readOnly: depthPolicy(launch).readOnly,
-          capacity: { root: reservation.root, limit: maxActive },
+          capacity: capacityDetails(reservation),
         },
       };
     } catch (error) {
       if (paneId) await cleanupPane(paneId);
-      if (error instanceof CapacityLimitError) {
-        return {
-          content: [{ type: 'text', text: `Error: ${error.code}: ${error.message}` }],
-          details: { error: { code: error.code, message: error.message }, capacity: error.snapshot },
-        };
-      }
       return toolError(`Error: failed to resume task "${taskId}": ${(error as Error).message}`);
     } finally {
       reservation?.release();
@@ -708,6 +710,7 @@ export function registerSubagentTool(
       'Pick the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong profiles/models for ambiguous design, product or planning work.',
       'Override thinking for one spawn with a model :level suffix (e.g. "provider/model:high" or ":high"); it wins over the profile thinking default. pi-hc.maxThinking caps the effective level before launch.',
       'Use contextWindow (positive integer tokens) to give a child a different context budget from its selected model; it is persisted and restored on resume.',
+      'Capacity is a soft tree-wide advisory (default 8 live descendants below the top-level root; the root is not counted). When spawn/resume/fork returns a capacity warning, tell the user and decide whether continuing is appropriate; never refuse an explicit user instruction to create more workers.',
     ],
     parameters: Type.Object({
       action: Type.Optional(Type.Union([

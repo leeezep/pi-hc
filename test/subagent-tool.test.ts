@@ -522,23 +522,37 @@ test('subagent fork uses pi --fork with full-session lineage, limits, and no mes
   await assert.rejects(execute(pi, { action: 'fork', sessionFile: join(repo, 'missing.jsonl') }, { cwd: repo }), /existing Pi session file/);
 });
 
-test('subagent depth-2 and tree capacity reject before terminal.spawn with structured details', async (t) => {
+test('subagent depth-2 rejects but soft tree capacity warns and still spawns', async (t) => {
   const { repo, base } = setup(t);
   let runs = 0;
+  let spawned: TerminalInfo | null = null;
   const existing = terminalInfo({ id: 'resident', parent: 't0', status: 'done' });
   const client = fakeCore({
-    listTerminals: async () => [terminalInfo({ id: 't0' }), existing],
-    run: async (opts) => { runs += 1; return terminalInfo({ id: 'new', labels: { ...opts.labels } }); },
+    listTerminals: async () => [terminalInfo({ id: 't0' }), existing, ...(spawned ? [spawned] : [])],
+    run: async (opts) => {
+      runs += 1;
+      spawned = terminalInfo({ id: 'new', parent: 't0', labels: { ...opts.labels } });
+      return spawned;
+    },
+    getTerminal: async (id) => id === 'new' && spawned ? fakeChild(spawned.labels, join(repo, 'new.jsonl')) : null,
+    send: async () => ({ turn: 1, status: 'submitted', started: true }),
+    watchChildren: () => fakeWatch({ connected: false }),
   });
   const atCapacity = fakePi();
   atCapacity.settings['pi-hc'] = { maxActiveSubagents: 1 };
   registerSubagentTool(atCapacity as never, {
-    client, env: base, extPath: '/ext.ts', getSessionId: () => 'master',
+    client, env: base, extPath: '/ext.ts', getSessionId: () => 'master', readinessTimeoutMs: 500,
   });
-  const rejected = await execute(atCapacity, { action: 'spawn', description: 'x', prompt: 'x' }, { cwd: repo });
-  assert.equal(runs, 0);
-  assert.equal((rejected.details.error as { code: string }).code, 'ACTIVATION_LIMIT_REACHED');
-  assert.equal((rejected.details.capacity as { running: number }).running, 1);
+  const allowed = await execute(atCapacity, { action: 'spawn', description: 'x', prompt: 'x' }, { cwd: repo });
+  assert.equal(runs, 1, 'soft capacity must never block an explicit spawn');
+  const capacity = allowed.details.capacity as { soft: boolean; running: number; limit: number; exceeded: boolean; warning?: string };
+  assert.equal(capacity.soft, true);
+  assert.equal(capacity.running, 2);
+  assert.equal(capacity.limit, 1);
+  assert.equal(capacity.exceeded, true);
+  assert.match(capacity.warning ?? '', /advisory only and never blocks creation/i);
+  assert.match(allowed.content[0]!.text, /pi-hc soft capacity/i);
+  assert.ok(allowed.details.receipt, 'spawn still sends its initial prompt');
 
   const leaf = fakePi();
   registerSubagentTool(leaf as never, {
@@ -546,5 +560,5 @@ test('subagent depth-2 and tree capacity reject before terminal.spawn with struc
     getAgentLaunch: () => ({ depth: 2, maxDepth: 2 }),
   });
   await assert.rejects(execute(leaf, { action: 'spawn', description: 'x', prompt: 'x' }, { cwd: repo }), /cannot spawn beyond maxDepth/);
-  assert.equal(runs, 0);
+  assert.equal(runs, 1);
 });

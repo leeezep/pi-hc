@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CapacityLimitError,
   configuredMaxActiveSubagents,
   observeCapacity,
   reserveCapacity,
@@ -21,38 +20,58 @@ test('maxActiveSubagents defaults to 8, uses nested Pi settings/env, and validat
   }
 }));
 
-test('capacity is tree-wide, counts done-but-live residents, rejects at 8 and releases on exit', withCleanup(async (cleanup) => {
+test('capacity is a tree-wide soft advisory: root excluded, done-but-live counted, over-limit never blocks', withCleanup(async (cleanup) => {
   const env = cleanup.env();
   env.set('PI_CODING_AGENT_DIR', cleanup.tempDir('capacity').path);
   env.delete('PI_HC_MAX_ACTIVE_SUBAGENTS');
   const root = terminalInfo({ id: 'root', parent: null });
-  const children = Array.from({ length: 8 }, (_, index) => terminalInfo({
+  const children = Array.from({ length: 7 }, (_, index) => terminalInfo({
     id: `c${index}`, parent: 'root', status: index === 0 ? 'done' : 'working',
   }));
   const nested = terminalInfo({ id: 'nested', parent: 'c0', status: 'idle' });
-  const records = [root, ...children.slice(0, 7), nested]; // seven direct + one nested = 8
+  const records = [root, ...children, nested]; // seven direct children + one nested = 8 live descendants
   const client = fakeCore({ listTerminals: async () => records });
+
   const fromNested = await observeCapacity(client, 'c1', 8);
-  assert.equal(fromNested.root, 'root');
+  assert.equal(fromNested.root, 'root', 'the pool is shared by the whole tree from any descendant');
   assert.equal(fromNested.running, 8);
   assert.equal(fromNested.residents, 8);
-  assert.equal(fromNested.remaining, 0);
-  await assert.rejects(reserveCapacity(client, 'c1', 8, 'blocked'), (error) => {
-    assert.ok(error instanceof CapacityLimitError);
-    assert.equal(error.code, 'ACTIVATION_LIMIT_REACHED');
-    assert.equal(error.snapshot.running, 8);
-    return true;
-  });
+  assert.equal(fromNested.limit, 8);
+  assert.equal(fromNested.soft, true);
+  assert.equal(fromNested.exceeded, false);
+  assert.equal(fromNested.warning, null);
+
+  const first = await reserveCapacity(client, 'c1', 8, 'ninth');
+  assert.equal(first.root, 'root');
+  assert.equal(first.runningAfter, 9);
+  assert.equal(first.exceeded, true);
+  assert.match(first.warning ?? '', /advisory only and never blocks creation/i);
+  assert.equal((await observeCapacity(client, 'root', 8)).running, 9, 'reservation covers materialization');
+  assert.equal((await observeCapacity(client, 'root', 8)).exceeded, true);
+  first.release();
+  assert.equal((await observeCapacity(client, 'root', 8)).running, 8);
+
+  // Lowering the soft limit warns but still allows spawn/resume/fork admission.
+  const lowered = await reserveCapacity(client, 'root', 2, 'over-lowered-limit');
+  assert.equal(lowered.runningAfter, 9);
+  assert.equal(lowered.exceeded, true);
+  assert.match(lowered.warning ?? '', /soft limit 2/i);
+  lowered.release();
+
+  // Concurrent admissions never reject or block each other.
+  const [parallelA, parallelB] = await Promise.all([
+    reserveCapacity(client, 'root', 8, 'parallel-a'),
+    reserveCapacity(client, 'root', 8, 'parallel-b'),
+  ]);
+  assert.ok(parallelA.exceeded && parallelB.exceeded);
+  parallelA.release();
+  parallelB.release();
 
   records[1] = terminalInfo({ ...children[0]!, state: 'finished', exitCode: 0 });
-  const reservation = await reserveCapacity(client, 'c1', 8, 'admitted');
-  assert.equal((await observeCapacity(client, 'root', 8)).running, 8, 'reservation covers materialization');
-  reservation.release();
   assert.equal((await observeCapacity(client, 'root', 8)).running, 7);
-
-  const lowered = await observeCapacity(client, 'root', 2);
-  assert.equal(lowered.running, 7);
-  assert.equal(lowered.remaining, 0, 'lowering never kills residents and refuses new admissions');
-  const raised = await observeCapacity(client, 'root', 9);
-  assert.equal(raised.remaining, 2);
+  const within = await observeCapacity(client, 'root', 8);
+  assert.equal(within.remaining, 1);
+  assert.equal(within.exceeded, false);
+  const raised = await observeCapacity(client, 'root', 20);
+  assert.equal(raised.remaining, 13);
 }));

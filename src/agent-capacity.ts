@@ -1,19 +1,18 @@
 /**
- * Shared active-subagent admission. Capacity is derived from the real hc parent tree, so master and
- * nested extension processes observe the same pool. A short atomic-file transaction covers the
- * materialization window before terminal.spawn has returned a live terminal.
+ * Soft active-subagent capacity advisory. The default limit (8) is shared by the whole hc tree
+ * rooted at the top-level agent; the root never consumes a slot. Admission is never rejected:
+ * once the advisory is exceeded, spawn/resume/fork still proceed and return a warning so the
+ * user and the calling agent decide whether more delegation is appropriate.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import type { CoreClientLike } from './core-client.ts';
 import { platformPaths } from './platform-paths.ts';
 
 export const MAX_ACTIVE_ENV = 'PI_HC_MAX_ACTIVE_SUBAGENTS';
 export const DEFAULT_MAX_ACTIVE_SUBAGENTS = 8;
 const RESERVATION_STALE_MS = 10 * 60_000;
-const LOCK_STALE_MS = 30_000;
 
 export interface CapacitySnapshot {
   root: string;
@@ -23,16 +22,9 @@ export interface CapacitySnapshot {
   limit: number;
   remaining: number;
   terminals: string[];
-}
-
-export class CapacityLimitError extends Error {
-  readonly code = 'ACTIVATION_LIMIT_REACHED';
-  readonly snapshot: CapacitySnapshot;
-  constructor(snapshot: CapacitySnapshot) {
-    super(`active subagent capacity reached (${snapshot.running}/${snapshot.limit}) for tree ${snapshot.root}; reuse or remove a resident child, then retry`);
-    this.name = 'CapacityLimitError';
-    this.snapshot = snapshot;
-  }
+  soft: true;
+  exceeded: boolean;
+  warning: string | null;
 }
 
 export function configuredMaxActiveSubagents(settings: unknown, env: NodeJS.ProcessEnv = process.env): number {
@@ -44,6 +36,11 @@ export function configuredMaxActiveSubagents(settings: unknown, env: NodeJS.Proc
     throw new Error('pi-hc.maxActiveSubagents / PI_HC_MAX_ACTIVE_SUBAGENTS must be a positive safe integer.');
   }
   return value;
+}
+
+export function capacityWarning(root: string, limit: number, running: number): string | null {
+  if (running <= limit) return null;
+  return `Soft capacity notice: root ${root} tree has ${running} live subagents (soft limit ${limit}). This is advisory only and never blocks creation. Inform the user and let the agent/user decide whether continuing to create agents is still appropriate.`;
 }
 
 function capacityRoot(root: string): string {
@@ -113,13 +110,14 @@ export async function observeCapacity(
     seen.add(parent);
     parent = byId.get(parent)?.parent ?? null;
   }
-  // A live materializing/starting/working/idle/done/blocked/stopping child consumes one slot.
-  // Only finished/exited or removed terminals release it. The top-level root never consumes one.
+  // A live materializing/starting/working/idle/done/blocked/stopping child counts as a resident.
+  // Only finished/exited or removed terminals release it. The top-level root never consumes a slot.
   const residents = terminals.filter((terminal) => terminal.id !== root
     && terminal.state === 'live'
     && isDescendant(terminal, root, byId));
   const reservations = readReservations(root);
   const running = residents.length + reservations.length;
+  const exceeded = running > limit;
   return {
     root,
     running,
@@ -128,66 +126,49 @@ export async function observeCapacity(
     limit,
     remaining: Math.max(0, limit - running),
     terminals: residents.map((terminal) => terminal.id).sort(),
+    soft: true,
+    exceeded,
+    warning: exceeded ? capacityWarning(root, limit, running) : null,
   };
 }
 
 export interface CapacityReservation {
   root: string;
   id: string;
+  limit: number;
+  /** Count including this reservation; may exceed the soft limit. */
+  runningAfter: number;
+  exceeded: boolean;
+  warning: string | null;
   release(): void;
 }
 
-async function acquireLock(root: string): Promise<() => void> {
-  const dir = capacityRoot(root);
-  mkdirSync(dir, { recursive: true });
-  const lock = join(dir, '.lock');
-  const deadline = Date.now() + 2_000;
-  for (;;) {
-    try {
-      mkdirSync(lock);
-      return () => rmSync(lock, { recursive: true, force: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { recursive: true, force: true });
-      } catch { /* lock was concurrently released */ }
-      if (Date.now() >= deadline) throw new Error(`capacity check for ${root} is busy; retry the admission`);
-      await delay(5);
-    }
-  }
-}
-
-/** Reserve before spawn/new resume/fork. Caller must release in finally after materialization. */
+/** Best-effort materialization reservation. Soft capacity never rejects an admission. */
 export async function reserveCapacity(
   client: Pick<CoreClientLike, 'listTerminals'>,
   currentTerminal: string,
   limit: number,
   taskId: string,
 ): Promise<CapacityReservation> {
-  // Find the actual root before taking its lock. This list is repeated under the lock by snapshot.
-  const initial = await observeCapacity(client, currentTerminal, limit);
-  const unlock = await acquireLock(initial.root);
+  const snapshot = await observeCapacity(client, currentTerminal, limit);
+  const id = randomUUID();
+  const runningAfter = snapshot.running + 1;
+  const exceeded = runningAfter > limit;
+  const dir = capacityRoot(snapshot.root);
   try {
-    const snapshot = await observeCapacity(client, currentTerminal, limit);
-    if (snapshot.root !== initial.root) throw new Error('agent tree changed during capacity admission; retry');
-    if (snapshot.running >= limit) throw new CapacityLimitError(snapshot);
-    const id = randomUUID();
-    const dir = capacityRoot(snapshot.root);
+    mkdirSync(dir, { recursive: true });
     const record: ReservationRecord = { id, root: snapshot.root, owner: taskId, createdAt: Date.now() };
     writeFileSync(join(dir, `${id}.json`), JSON.stringify(record), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    return {
-      root: snapshot.root,
-      id,
-      release: () => {
-        try { unlinkSync(join(dir, `${id}.json`)); } catch { /* already released/stale */ }
-      },
-    };
-  } finally {
-    unlock();
-  }
-}
-
-/** Useful for tests and defensive cleanup without treating reservations as resident terminals. */
-export function hasCapacityState(root: string): boolean {
-  return existsSync(capacityRoot(root));
+  } catch { /* advisory bookkeeping is best effort and must not block spawning */ }
+  return {
+    root: snapshot.root,
+    id,
+    limit,
+    runningAfter,
+    exceeded,
+    warning: exceeded ? capacityWarning(snapshot.root, limit, runningAfter) : null,
+    release: () => {
+      try { unlinkSync(join(dir, `${id}.json`)); } catch { /* already released/stale */ }
+    },
+  };
 }
