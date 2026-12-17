@@ -1,8 +1,8 @@
 /**
  * Minimal Pi TUI widget listing live direct subagents below the editor, with each child's
- * creation/elapsed time, turns, footer-style token/cache/context stats and model. Herdr itself
- * shows the full app sidebar from hc status; this widget only mirrors the current session's
- * direct children.
+ * task/activity, creation/elapsed time, turns and footer-style token/cache/context stats. Herdr
+ * itself shows the full app sidebar from hc status; this widget only mirrors the current
+ * session's direct children. Elapsed freezes once a child reports a completion state.
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import {
@@ -33,9 +33,20 @@ const MAX_WIDGET_CHILDREN = 5;
 
 export interface LiveChild extends FamilyTerminal {
   createdMs: number | null;
+  statusMs: number | null;
+  finishedMs: number | null;
   turn: number;
   sessionFile: string | null;
   sessionId: string | null;
+}
+
+/** Completion states stop the elapsed clock at the state change instead of counting idle time. */
+function elapsedEndMs(child: LiveChild, nowMs: number): number {
+  if (child.state === 'finished') return child.finishedMs ?? child.statusMs ?? nowMs;
+  if (child.status === 'done' || child.status === 'idle' || child.status === 'error') {
+    return child.statusMs ?? nowMs;
+  }
+  return nowMs;
 }
 
 function metricsTarget(child: LiveChild): MetricsTarget {
@@ -61,15 +72,16 @@ export function formatAgentWidgetLines(
   for (const child of shown) {
     const status = child.status ?? (child.state === 'finished' ? 'finished' : 'unknown');
     const detail = child.task || child.name || '';
+    const activity = child.activity?.trim() || '';
     const metrics = metricsByAddress?.get(child.address) ?? baseAgentMetrics(metricsTarget(child));
-    const model = metrics.model ? ` · ${metrics.model}` : '';
-    lines.push(`↳ ${child.address} [${status}]${detail ? ` ${detail}` : ''}${model}`);
+    const activityPart = activity ? `${detail ? ' · ' : ' '}${activity}` : '';
+    lines.push(`${child.address} [${status}]${detail ? ` ${detail}` : ''}${activityPart}`);
 
     const parts: string[] = [];
     if (metrics.createdAtMs !== null) {
       const created = formatCreatedClock(metrics.createdAtMs, nowMs);
-      const elapsed = formatElapsed(Math.max(0, nowMs - metrics.createdAtMs));
-      parts.push(`created ${created}`, elapsed);
+      const endMs = elapsedEndMs(child, nowMs);
+      parts.push(`created ${created}`, formatElapsed(Math.max(0, endMs - metrics.createdAtMs)));
     }
     parts.push(`${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`);
     const stats = formatAgentTokenStats(metrics);
@@ -95,6 +107,8 @@ export async function loadLiveChildren(
     .map((terminal) => ({
       ...summarizeFamilyTerminal(terminal),
       createdMs: terminal.createdMs,
+      statusMs: terminal.statusMs,
+      finishedMs: terminal.finishedMs,
       turn: terminal.turn,
       sessionFile: terminal.labels[SESSION_FILE_LABEL_KEY] ?? null,
       sessionId: terminal.labels[SESSION_ID_LABEL_KEY] ?? null,

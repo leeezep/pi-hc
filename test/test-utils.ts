@@ -178,6 +178,8 @@ export function terminalInfo(over: Partial<TerminalInfo> = {}): TerminalInfo {
     statusKind: null,
     statusMsg: null,
     statusApp: null,
+    statusMs: null,
+    finishedMs: null,
     labels: {},
     parent: null,
     cwd: '/test/cwd',

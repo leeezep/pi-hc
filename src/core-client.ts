@@ -45,6 +45,10 @@ export interface TerminalInfo {
   statusKind: string | null;
   statusMsg: string | null;
   statusApp: string | null;
+  /** When status last changed (ms since epoch). */
+  statusMs: number | null;
+  /** When the terminal finished (ms since epoch). */
+  finishedMs: number | null;
   labels: Record<string, string>;
   parent: string | null;
   cwd: string;
@@ -237,6 +241,8 @@ export function decodeTerminal(raw: unknown): TerminalInfo {
     statusKind: str(status?.kind),
     statusMsg: str(status?.msg),
     statusApp: str(status?.app),
+    statusMs: typeof t.status_ms === 'number' ? t.status_ms : null,
+    finishedMs: typeof t.finished_ms === 'number' ? t.finished_ms : null,
     labels,
     parent: str(t.parent),
     cwd: String(t.cwd ?? ''),
@@ -305,14 +311,34 @@ export function applyTerminalEvent(rec: TerminalInfo | undefined, type: string, 
   switch (type) {
     case 'status': {
       const s = (d.status ?? null) as Record<string, unknown> | null;
-      return { ...rec, status: asStatus(s?.state), statusKind: str(s?.kind), statusMsg: str(s?.msg), statusApp: str(s?.app) };
+      return {
+        ...rec,
+        status: asStatus(s?.state),
+        statusKind: str(s?.kind),
+        statusMsg: str(s?.msg),
+        statusApp: str(s?.app),
+        statusMs: typeof d.status_ms === 'number' ? d.status_ms : rec.statusMs,
+      };
     }
     case 'turn':
       return { ...rec, turn: typeof d.turn === 'number' ? d.turn : rec.turn };
     case 'finished':
-      return { ...rec, state: 'finished', exitCode: typeof d.exit_code === 'number' ? d.exit_code : null, reason: str(d.reason), foreground: null };
+      return {
+        ...rec,
+        state: 'finished',
+        exitCode: typeof d.exit_code === 'number' ? d.exit_code : null,
+        reason: str(d.reason),
+        finishedMs: typeof d.finished_ms === 'number' ? d.finished_ms : rec.finishedMs,
+        foreground: null,
+      };
     case 'lost':
-      return { ...rec, exitCode: typeof d.exit_code === 'number' ? d.exit_code : null, reason: str(d.reason), foreground: null };
+      return {
+        ...rec,
+        exitCode: typeof d.exit_code === 'number' ? d.exit_code : null,
+        reason: str(d.reason),
+        finishedMs: typeof d.finished_ms === 'number' ? d.finished_ms : rec.finishedMs,
+        foreground: null,
+      };
     case 'title':
       return { ...rec, title: String(d.title ?? '') };
     case 'labels': {

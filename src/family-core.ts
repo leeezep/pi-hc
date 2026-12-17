@@ -10,6 +10,7 @@ export const AGENT_LABEL_VALUE = '1';
 export const PEER_LABEL_KEY = 'pihc.peer';
 export const PEER_LABEL_VALUE = '1';
 export const TASK_LABEL_KEY = 'pihc.task';
+export const ACTIVITY_LABEL_KEY = 'pihc.activity';
 
 /** Labels every pi-hc Pi publishes at session start; only root sessions opt into the peer list. */
 export function agentLabels(isRoot: boolean): Record<string, string> {
@@ -33,6 +34,7 @@ export interface FamilyTerminal {
   status: CoreStatus | null;
   agent: string | null;
   task: string | null;
+  activity: string | null;
   exit_code: number | null;
 }
 
@@ -54,6 +56,7 @@ export function summarizeFamilyTerminal(terminal: TerminalInfo): FamilyTerminal 
     status: terminal.status === 'unknown' ? null : terminal.status,
     agent: terminal.statusApp,
     task: terminal.labels[TASK_LABEL_KEY] ?? null,
+    activity: terminal.labels[ACTIVITY_LABEL_KEY] ?? null,
     exit_code: terminal.exitCode,
   };
 }

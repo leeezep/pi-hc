@@ -75,10 +75,11 @@ test('getTerminal decodes status/labels; not_found → null; other kinds throw C
   await withCore((c) => {
     if (c.params.terminal === 't9') return { error: { kind: 'not_found', message: 'no terminal t9' } };
     if (c.params.terminal === 't8') return { error: { kind: 'unavailable', message: 'lost' } };
-    return { result: terminal({ status: { state: 'blocked', kind: 'question', msg: 'Pick one?' }, labels: { 'pihc.session': '/s.jsonl' }, parent: 't1' }) };
+    return { result: terminal({ status: { state: 'blocked', kind: 'question', msg: 'Pick one?' }, labels: { 'pihc.session': '/s.jsonl' }, parent: 't1', status_ms: 123, finished_ms: 456 }) };
   }, async (client) => {
     const t = await client.getTerminal('t2');
     assert.equal(t?.status, 'blocked'); assert.equal(t?.statusKind, 'question'); assert.equal(t?.statusMsg, 'Pick one?');
+    assert.equal(t?.statusMs, 123); assert.equal(t?.finishedMs, 456);
     assert.equal(t?.labels['pihc.session'], '/s.jsonl'); assert.equal(t?.parent, 't1');
     assert.equal(await client.getTerminal('t9'), null);
     await assert.rejects(client.getTerminal('t8'), (err: unknown) => err instanceof CoreError && err.kind === 'unavailable');
@@ -256,10 +257,11 @@ test('watch: events patch the snapshot, wake waiters, and stale seqs are ignored
 
     let seen = watch.version('t2');
     const woke = watch.changed('t2', seen, 2000);
-    send(sock, event(6, 't2', 'status', { status: { state: 'blocked', kind: 'question', msg: 'Ship?' }, records: {}, reported: true }));
+    send(sock, event(6, 't2', 'status', { status: { state: 'blocked', kind: 'question', msg: 'Ship?' }, records: {}, reported: true, status_ms: 70 }));
     assert.equal(await woke, true);
     assert.equal(watch.get('t2')?.status, 'blocked');
     assert.equal(watch.get('t2')?.statusMsg, 'Ship?');
+    assert.equal(watch.get('t2')?.statusMs, 70);
 
     // seq 6 again and an older seq are already reflected; only seq 7 applies.
     seen = watch.version('t2');
@@ -274,6 +276,7 @@ test('watch: events patch the snapshot, wake waiters, and stale seqs are ignored
     send(sock, event(8, 't2', 'finished', { reason: 'exited', exit_code: 0, signal: null, finished_ms: 1 }));
     await watch.changed('t2', seen, 2000);
     assert.equal(watch.get('t2')?.state, 'finished');
+    assert.equal(watch.get('t2')?.finishedMs, 1);
     seen = watch.version('t2');
     send(sock, event(9, 't2', 'removed', {}));
     await watch.changed('t2', seen, 2000);

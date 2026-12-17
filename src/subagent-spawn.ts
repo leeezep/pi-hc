@@ -4,7 +4,7 @@
  * No git/worktree or pipe machinery: prompts and reports use hc terminal.send.
  */
 import { setTimeout as delay } from 'node:timers/promises';
-import { childEnvironment, type CoreClientLike, type CoreEnv, type TerminalInfo } from './core-client.ts';
+import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, type RunOptions, type TerminalInfo } from './core-client.ts';
 import { AGENT_LABEL_KEY, AGENT_LABEL_VALUE, TASK_LABEL_KEY, taskLabel } from './family-core.ts';
 import { bareSessionId } from './session-utils.ts';
 import { SESSION_ID_LABEL_KEY } from './transcript-core.ts';
@@ -84,6 +84,43 @@ export function planTabPlacement(opts: { desiredTab?: string | null }): TabPlace
   return { tabName, tabId: tabIdFor(tabName) };
 }
 
+const TERMINAL_NAME_MAX = 32;
+const TERMINAL_ID_SHAPED = /^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/;
+
+function fnvHex(value: string): string {
+  let hash = 0x811c9dc5;
+  for (const ch of value) {
+    hash ^= ch.codePointAt(0)!;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+function fitTerminalName(value: string): string {
+  return value.slice(0, TERMINAL_NAME_MAX).replace(/[-_.]+$/g, '');
+}
+
+/** Core terminal name from a task description: 1-32 of a-z0-9-_. starting with a letter/digit. */
+export function terminalNameForTask(description: string): string {
+  const cleaned = String(description ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^[-_.]+|[-_.]+$/g, '');
+  let name = fitTerminalName(cleaned);
+  if (!name || TERMINAL_ID_SHAPED.test(name)) {
+    name = fitTerminalName(`task-${name || fnvHex(description || 'subagent')}`);
+  }
+  if (!name || TERMINAL_ID_SHAPED.test(name)) name = `task-${fnvHex(description || 'subagent')}`;
+  return name;
+}
+
+function suffixedTerminalName(base: string, attempt: number): string {
+  const suffix = `-${attempt}`;
+  const room = Math.max(1, TERMINAL_NAME_MAX - suffix.length);
+  const head = base.slice(0, room).replace(/[-_.]+$/g, '');
+  return `${head || 'task'}${suffix}`;
+}
+
 const SLUG_MAX = 24;
 
 export function slugifyTask(description: string): string {
@@ -156,7 +193,7 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
   ): Promise<SpawnedWorker> {
     const plan = planTabPlacement({ desiredTab: placement.desiredTab });
     const placementLabels = plan.tabName ? await client.placementLabels() : {};
-    const terminal = await client.run({
+    const params: Omit<RunOptions, 'name'> = {
       argv: [...argv],
       cwd,
       env: childEnvironment(process.env, envOver),
@@ -165,7 +202,20 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
         [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
         ...(placement.description ? { [TASK_LABEL_KEY]: taskLabel(placement.description) } : {}),
       },
-    });
+    };
+    const baseName = terminalNameForTask(placement.description ?? '');
+    let terminal: TerminalInfo | null = null;
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      const name = attempt === 1 ? baseName : suffixedTerminalName(baseName, attempt);
+      try {
+        terminal = await client.run({ ...params, name });
+        break;
+      } catch (error) {
+        if (isCoreErrorKind(error, 'name_taken') && attempt < 20) continue;
+        throw error;
+      }
+    }
+    if (!terminal) throw new Error('could not allocate a terminal name');
     return {
       tabId: plan.tabId ?? placementLabels['herdr.tab'] ?? '',
       paneId: terminal.id,

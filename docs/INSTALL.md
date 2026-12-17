@@ -31,7 +31,7 @@ pi -e /path/to/pi-hc/src/index.ts
    - `terminal`：core 终端里的持久 shell（`open` / `send` / `wait` / `read` / `signal` / `close` / `list`）。
    - `ask_user_question`：交互式提问，阻塞时由 Pi 原生 OSC 7501 标记 blocked。
 3. 子 agent 用 `pihc.agent=1`、`pihc.task` 标记；root Pi 带 `pihc.peer=1`。不指定 `tab` 时 Herdr app 将其列为父 agent 下的 sub-agent；指定 `tab` 才放入对应 tab。
-4. Pi TUI 编辑器下方有一个轻量 widget，列出当前存活的直系 subagent：第一行 `↳ <地址> [<状态>] <任务> · <模型>`；第二行显示创建时间、已运行时长、对话轮数（用户消息轮次）以及主 footer 同格式的 token/缓存/上下文统计，例如 `created 15:04:05 · 1m05s · 3 turns · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`。Herdr app 侧边栏展示完整状态。
+4. Pi TUI 编辑器下方有一个轻量 widget，列出当前存活的直系 subagent：第一行 `<地址> [<状态>] <任务> · <当前行为>`；第二行显示创建时间、已运行时长、对话轮数（用户消息轮次）以及主 footer 同格式的 token/缓存/上下文统计，例如 `created 16:49:25 · 4m37s · 3 turns · ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`。worker 在关键节点通过 `pihc.activity` 标签发布当前行为，默认中文，`PI_HC_LANG=en` 可切换英文；任务完成后已运行时长冻结。Herdr app 侧边栏展示完整状态。
 5. 子会话出错、阻塞或结束时未汇报，会向同为 pi-hc agent 的父终端发送自动通知；不会向普通 shell 父终端注入消息。
 6. core 或 app 重启后不恢复子终端；父会话用 `/resume` 恢复，历史记录里的任务可用 `subagent(action: "resume", taskId)` 新开子终端。
 
@@ -41,6 +41,7 @@ pi -e /path/to/pi-hc/src/index.ts
 - `PI_HC_TERM_IDLE_MS`、`PI_HC_TERM_GRACE_MS`：终端闲置提醒阈值。
 - `PI_HC_TERM_READ_MAX`：`terminal read` 最大输出字符数。
 - `PI_HC_TRACE`：将 `swallow` 捕获的诊断写到 stderr。
+- `PI_HC_LANG`：worker 行为文案语言，默认 `zh`；设为 `en` 使用英文。
 
 ## 已知限制
 

@@ -79,6 +79,7 @@ test('subagent spawn: launches a core terminal with agent/task labels, waits for
   assert.equal(delegation.parentSessionId, 'master-session-id');
   assert.equal(delegation.description, 'fix bug');
   assert.equal(delegation.taskId, result.details.taskId);
+  assert.equal(run.name, 'fix-bug');
   assert.deepEqual(run.labels, { 'pihc.agent': '1', 'pihc.task': 'fix bug' });
   assert.deepEqual(sendCalls, [{ target: 't2', text: 'do the thing' }], 'prompt goes through terminal.send, not a pipe');
   assert.equal(result.details.paneId, 't2');

@@ -1,7 +1,7 @@
 /** Local family view: label publication, root/worker relationship projection, and tool wiring. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { CoreClientLike } from '../src/core-client.ts';
+import { CoreError, type CoreClientLike } from '../src/core-client.ts';
 import {
   AGENT_LABEL_KEY,
   AGENT_LABEL_VALUE,
@@ -11,7 +11,7 @@ import {
   buildFamily,
   loadFamily,
 } from '../src/family-core.ts';
-import { createSpawner } from '../src/subagent-spawn.ts';
+import { createSpawner, terminalNameForTask } from '../src/subagent-spawn.ts';
 import { registerAgentsTool } from '../src/agents-tool.ts';
 import { fakeCore, fakePi, terminalInfo } from './test-utils.ts';
 
@@ -34,7 +34,7 @@ test('buildFamily: root lists live children and other live root peers, excluding
 
   const family = buildFamily({ self, parent: null, agents: [self, child, finishedChild, peer, finishedPeer, nonAgent, peerChild] });
   assert.deepEqual(family.self, {
-    address: 't1', name: 'master', cwd: '/repo', parent: null, state: 'live', status: 'working', agent: 'pi', task: null, exit_code: null,
+    address: 't1', name: 'master', cwd: '/repo', parent: null, state: 'live', status: 'working', agent: 'pi', task: null, activity: null, exit_code: null,
   });
   assert.equal(family.parent, null);
   assert.deepEqual(family.children.map((t) => t.address), ['t2']);
@@ -88,11 +88,13 @@ test('loadFamily: queries the agent label on this core and passes --all only wit
 
 test('spawnWorker labels the child as a pi-hc agent without changing placement labels', async () => {
   const runLabels: Array<Record<string, string> | undefined> = [];
+  const runNames: Array<string | undefined> = [];
   const runNoNotify: Array<boolean | undefined> = [];
   const client = fakeCore({
     placementLabels: async () => ({ 'herdr.space': 'sp0', 'herdr.tab': 'tb0' }),
     run: async (opts) => {
       runLabels.push(opts.labels);
+      runNames.push(opts.name);
       runNoNotify.push(opts.noNotify);
       return terminalInfo({ id: 't2', labels: { ...opts.labels } });
     },
@@ -107,6 +109,7 @@ test('spawnWorker labels the child as a pi-hc agent without changing placement l
     [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
     'pihc.task': 'Fix Bug',
   });
+  assert.equal(runNames[0], 'fix-bug');
   assert.equal(runNoNotify[0], undefined, 'hc child notes stay enabled for the parent PTY');
   await spawner.spawnWorker({ desiredTab: 'main' }, '/w', {}, ['pi']);
   assert.deepEqual(runLabels[1], {
@@ -114,6 +117,30 @@ test('spawnWorker labels the child as a pi-hc agent without changing placement l
     'herdr.tab': 'tb0',
     [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
   });
+  assert.ok(runNames[1] && runNames[1].length <= 32);
+});
+
+test('terminalNameForTask sanitizes descriptions and spawnWorker retries name_taken', async () => {
+  assert.equal(terminalNameForTask('Fix  Bug'), 'fix-bug');
+  assert.equal(terminalNameForTask('/repo/src/package.json'), 'repo-src-package-json');
+  assert.equal(terminalNameForTask('t7'), 'task-t7');
+  assert.match(terminalNameForTask('修复这个问题'), /^task-[0-9a-f]{8}$/);
+  assert.equal(terminalNameForTask('A'.repeat(80)).length, 32);
+
+  const names: Array<string | undefined> = [];
+  let calls = 0;
+  const client = fakeCore({
+    run: async (opts) => {
+      calls += 1;
+      names.push(opts.name);
+      if (calls === 1) throw new CoreError('terminal.run', 'name_taken', 'taken', null);
+      return terminalInfo({ id: 't2', labels: { ...opts.labels } });
+    },
+  });
+  const spawner = createSpawner({ client, env: { socketPath: '/tmp/hc-test.sock', terminalId: 't0' } });
+  const spawned = await spawner.spawnWorker({ description: 'fix bug' }, '/w', {}, ['pi']);
+  assert.deepEqual(names, ['fix-bug', 'fix-bug-2']);
+  assert.equal(spawned.paneId, 't2');
 });
 
 test('agents tool action list returns the local family view and honors include_finished', async () => {

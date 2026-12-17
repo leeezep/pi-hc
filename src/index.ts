@@ -7,6 +7,7 @@
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { fileURLToPath } from 'node:url';
+import { registerActivity } from './activity.ts';
 import { installAgentProfile } from './agent-profiles.ts';
 import { registerAgentsTool } from './agents-tool.ts';
 import { registerAgentsWidget } from './agents-widget.ts';
@@ -85,6 +86,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
       });
       registerTerminalTool(pi as never, { client, env });
       registerAgentsWidget(pi, { client, env });
+    } else {
+      registerActivity(pi, { client });
     }
   }
 
