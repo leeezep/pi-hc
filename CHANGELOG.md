@@ -10,6 +10,7 @@ pi shows the entries newer than your last seen version under "Extension Updates"
 - Native event-driven `agents wait` (target/targets/children any/all, timeout, cancellation and message wake), `agents stats`, stopReason, per-agent/descendant token and monetary cost reporting.
 - Nested subagents with default maxDepth 2, read-only/non-spawning depth-2 leaves, and one-shot non-terminating maxTurns/maxSteps notices with wrap-up cues.
 - Full-session `hc_agent fork` through `pi --fork`, with lineage/history metadata.
+- Repository `AGENTS.md`, developer skill `skills/pi-hc-dev/SKILL.md` (`pi.skills`), and explicit engineering boundaries for contributors and agents.
 - Tree-wide soft `pi-hc.maxActiveSubagents` advisory (default 8; `PI_HC_MAX_ACTIVE_SUBAGENTS` override), shared by the top-level root tree with the root excluded. Exceeding it still spawns/resumes/forks and returns a capacity warning for the user/agent to decide; explicit root requests to create more workers are honored. Capacity observation is included in list/stats.
 
 ### Changed

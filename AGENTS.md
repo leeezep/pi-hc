@@ -1,0 +1,74 @@
+# AGENTS.md
+
+Read `README.md`, `CHANGELOG.md`, `docs/INSTALL.md`, and `skills/pi-hc-dev/SKILL.md` before changing this repository. This file records repository-specific rules; user-global and tool-level instructions still apply.
+
+## Product scope
+
+- `pi-hc` is a lightweight local Pi extension for herdr-core (`hc`): `hc_agent` child terminals, `agents` family/control tools, profiles, health notices, transcripts, and the FleetView TUI widget for live direct subagents.
+- Do not modify or depend on changes to the Herdr app, its mods, or herdr-core. Herdr renders hc status; pi-hc uses typed herdr-core RPCs, `terminal.send`, native `terminal.wait`, and core `file.read`.
+- There is no local mailbox transport, workflow scheduler, or background daemon. Messages go through hc PTY `terminal.send` and arrive as `<hc from="...">`; transcript reads are paged through core `file.read` with `offset`/`limit`. The JSONL journal under `<agentRoot>/pi-hc/messages/` complements the non-durable hc wake slot; it is not a second transport.
+- Work stays local to the current core family: parent, direct children, siblings, and same-core root peers. Do not add cross-machine peering.
+
+## Architecture boundaries
+
+- `src/core-client.ts` is the only socket adapter. Other modules use its typed `CoreClientLike`; do not scatter raw socket code or shell out to `hc` CLI for RPCs.
+- `src/message-journal.ts` is append-only (outbox/inbox/ack). A `send` receipt means hc pasted and submitted the text, never that the model read it; never retry PTY send after a storage failure.
+- `src/agent-policy.ts` owns depth and tool allowlists. Depth 2 leaves are read-only (`read`, `grep`, `find`, `ls`, `agents`) and cannot spawn or run renew/stop/rm.
+- `src/agent-capacity.ts` is advisory only. `maxActiveSubagents` (default 8, tree-wide, root excluded) is a soft warning and must never block spawn/resume/fork; an explicit root user request to create 100 agents must proceed.
+- `src/agents-widget.ts` is a static FleetView-style widget; keep the 10-line limit. Rows use fixed two-space column gaps padded by terminal display width (CJK counts as two columns) so model/status/task/activity/metrics align.
+- `src/i18n.ts` localizes worker activity phrases only (`PI_HC_LANG`, default Chinese). Tool names, descriptions, `promptGuidelines`, and schema descriptions stay in English.
+- `src/index.ts` is composition only; keep feature logic in focused modules and inject dependencies where tests need fakes.
+
+## TypeScript and lint rules
+
+Borrowed from official Pi, `nicobailon/pi-subagents`, and sibling Pi plugins:
+
+- Ship TypeScript source directly (`pi.extensions: ["./src/index.ts"]`); use ESM, NodeNext, and `.ts` relative import specifiers. Do not introduce dist/bundler output unless a real SDK consumer requires it.
+- Keep `strict`, `noUnusedLocals`, `noUnusedParameters`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`, and `erasableSyntaxOnly` enabled. Use only erasable TypeScript syntax (no `enum`, `namespace`, parameter properties, `import =`/`export =`).
+- No `any` unless unavoidable; prefer `unknown` at trust boundaries and validate wire/JSON/schema input there. Never distinguish typed unions with `in`; use tagged unions with `switch`.
+- Use top-level imports only (no `await import()` or inline type imports in extension code). Read external API types from `node_modules` instead of guessing.
+- Keep host-provided packages (`@earendil-works/pi-coding-agent`, `typebox`, and any future `@earendil-works/pi-*` runtime import) in `peerDependencies` with `"*"`, never `dependencies`.
+- Tool definitions keep `description`, `promptSnippet`, and tool-named `promptGuidelines`; parameters use `typebox` `Type.Object`; hard failures go through `toolError()` and normal/empty outcomes remain normal results.
+- Run `npm run lint` (`oxlint --deny-warnings src test scripts`), `npm run typecheck`, and tests before committing. Fix warnings instead of adding disable comments.
+
+## Testing and host upgrades
+
+- Use `node:test` + `node:assert/strict`; tests live in `test/*.test.ts` and run through `test/support/isolated-temp-root.mjs` so `HOME`, temp dirs, `PI_CODING_AGENT_DIR`, and inherited `PI_*`/`HC_*` values do not leak from the host or touch real `~/.pi/agent`.
+- Use `withCleanup`/`TempHome` for temp state and fake `CoreClientLike` for unit tests. Do not write to real user state, sleep-poll, or depend on a live herdr-core socket in unit tests.
+- Every behavior change needs a regression test; keep mock failures honest (fault injection for journal partial failure, reservation cleanup, timeout/abort). Preserve `test/extension-loading.test.ts` and `test/host-compatibility.test.ts`.
+- When upgrading the Pi host, update/check `test/host-compatibility.test.ts` (manifest, public exports, skill discovery, minimum Pi version) and run the real `DefaultResourceLoader` smoke. Pi 1.10.x is the tested baseline; missing host APIs must fail explicitly rather than be emulated silently.
+- Do not use `sleep` or repeated list calls to wait for agents; use native `agents wait`/hc events and inbox/ack semantics.
+
+## Soft capacity and limits
+
+- `pi-hc.maxActiveSubagents` / `PI_HC_MAX_ACTIVE_SUBAGENTS` defaults to 8 and counts live descendants across the entire top-level hc tree; the root never consumes a slot.
+- Exceeding the soft limit only produces a warning in spawn/resume/fork results (and capacity snapshots); it never rejects admission or queues work. The agent should relay the warning and decide; explicit user instructions at the root take precedence.
+- `maxDepth` (default 2) and `maxTurns`/`maxSteps` are separate: depth 2 is enforced read-only; maxTurns/maxSteps are one-shot non-terminating notices driven by Pi turn events.
+- `maxDepth=0` means no delegation; omitted `maxTurns`/`maxSteps` means unlimited, while zero is invalid. Do not normalize all limits with a shared `0 = unlimited` rule.
+
+## Commands
+
+```sh
+npm run lint          # oxlint --deny-warnings src test scripts
+npm run typecheck     # tsc --noEmit -p tsconfig.json
+npm test              # typecheck + node --test (isolated temp root)
+npm run validate      # lint + typecheck + tests (same gate as pre-commit/CI)
+npm run pack:check    # manifest/files/skill/tarball contract check
+npm run hooks:install # enable tracked .githooks (also runs from prepare when safe)
+```
+
+The tracked `.githooks/pre-commit` hook runs `npm run validate`. CI runs `validate` and `pack:check` on macOS, Linux, and Windows; do not rely on documentation alone to enforce quality.
+
+## Git workflow
+
+- Only commit when asked; stage explicit paths and check `git status`/`git diff` first. Never use `git add -A`/`git add .`, `git reset --hard`, `git checkout .`, `git clean -fd`, `git stash`, or `git commit --no-verify`.
+- Keep separate features in separate commits (with their tests and docs) so each can be accepted independently. Use concise conventional messages, e.g. `feat: ...`, `fix: ...`, `test: ...`, `build: ...`, `docs: ...`, `ci: ...`.
+- Do not push unless asked. Never force push. Do not rewrite released tags or version headings.
+- Treat dependency/lockfile changes as reviewed code; keep `package-lock.json` in sync and avoid unnecessary dependency additions.
+
+## Docs, skills, and releases
+
+- Keep `README.md`, `README_ZH.md`, `CHANGELOG.md`, `docs/INSTALL.md`, and `AGENTS.md` consistent with code. New user-facing changes go under `## [Unreleased]` in `CHANGELOG.md`; released sections are immutable.
+- Skills live under `skills/<name>/SKILL.md` with `name` + routing `description`; declare them via `package.json#pi.skills`. Do not add a custom skill loader. The development skill is `skills/pi-hc-dev/SKILL.md`.
+- Keep `LICENSE` and `THIRD_PARTY_NOTICES.md`; preserve upstream attribution to `July24/pier` and reference notices.
+- Release = GitHub Release triggered by a `vX.Y.Z` tag matching `package.json` version and an entry `## [X.Y.Z]` in `CHANGELOG.md`; do not publish to npm. Verify `npm run validate`, `npm run pack:check`, and CI before tagging.
