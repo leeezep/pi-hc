@@ -56,15 +56,15 @@ test('formatAgentWidgetLines: FleetView-style summary and aligned static rows, m
   assert.equal(formatAgentWidgetLines([]), undefined);
   assert.deepEqual(formatAgentWidgetLines([child()], undefined, now), [
     '  1 active agent · 1 subagent',
-    '    t2  working  fix bug  1m05s  0 turns  0 steps',
+    '    fix bug  working  1m05s  0 turns  0 steps',
   ]);
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: null, task: null, name: 'worker-1', createdMs: null, turn: 3 })], undefined, now),
-    ['  1 active agent · 1 subagent', '    t2  unknown  worker-1  3 turns  0 steps'],
+    ['  1 active agent · 1 subagent', '    worker-1  unknown  3 turns  0 steps'],
   );
   assert.deepEqual(
     formatAgentWidgetLines([child()], new Map<string, AgentMetrics>([['t2', metrics({ steps: 1 })]]), now),
-    ['  1 active agent · 1 subagent', '    t2  working  fix bug  1m05s  0 turns  1 step'],
+    ['  1 active agent · 1 subagent', '    fix bug  working  1m05s  0 turns  1 step'],
   );
 
   const full = new Map<string, AgentMetrics>([[
@@ -85,14 +85,14 @@ test('formatAgentWidgetLines: FleetView-style summary and aligned static rows, m
     formatAgentWidgetLines([child({ createdMs: created + 55_000, activity: '正在读取 package.json' })], full, created + 175_000),
     [
       '  1 active agent · 1 subagent',
-      '    t2  working  auto/deepseek-v4.1-flash  fix bug  正在读取 package.json  2m00s  7 turns  12 steps  ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
+      '    fix bug  working  auto/deepseek-v4.1-flash  正在读取 package.json  2m00s  7 turns  12 steps  ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
     ],
   );
 
   // Completion freezes elapsed at the status change instead of counting idle time.
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: 'done', statusMs: created + 120_000 })], undefined, created + 600_000),
-    ['  0 active agents · 1 subagent', '    t2  done  fix bug  2m00s  0 turns  0 steps'],
+    ['  0 active agents · 1 subagent', '    fix bug  done  2m00s  0 turns  0 steps'],
   );
   assert.deepEqual(
     formatAgentWidgetLines(
@@ -100,14 +100,14 @@ test('formatAgentWidgetLines: FleetView-style summary and aligned static rows, m
       undefined,
       created + 600_000,
     ),
-    ['  0 active agents · 1 subagent', '    t2  done  fix bug  30s  0 turns  0 steps'],
+    ['  0 active agents · 1 subagent', '    fix bug  done  30s  0 turns  0 steps'],
   );
 
   const many = Array.from({ length: 11 }, (_, index) => child({ address: `t${index + 2}` }));
   const lines = formatAgentWidgetLines(many, undefined, now)!;
   assert.equal(lines.length, 10);
   assert.equal(lines.at(-1), '  … +3 more');
-  assert.equal(lines.filter((line) => /^    t\d+  /.test(line)).length, 8);
+  assert.equal(lines.filter((line) => line.startsWith('    fix bug  ')).length, 8);
 });
 
 test('formatAgentWidgetLines: fixed two-space column gaps align rows including CJK display widths', () => {
@@ -121,8 +121,27 @@ test('formatAgentWidgetLines: fixed two-space column gaps align rows including C
   ]);
   assert.deepEqual(formatAgentWidgetLines(rows, byAddress, now), [
     '  1 active agent · 2 subagents',
-    '    t2    done     auto/deepseek-v4.1-flash  short                  1m05s  1 turn    2 steps',
-    '    t100  working  kimi3.1pro                longer-task  正在思考  1m05s  12 turns  345 steps',
+    '    short        done     auto/deepseek-v4.1-flash            1m05s  1 turn    2 steps',
+    '    longer-task  working  kimi3.1pro                正在思考  1m05s  12 turns  345 steps',
+  ]);
+});
+
+test('formatAgentWidgetLines: task replaces address in the first column and long tasks are ellipsized by display width', () => {
+  const long = 'this-task-name-is-way-too-long-for-the-widget';
+  const lines = formatAgentWidgetLines([
+    child({ address: 't999', task: long }),
+    child({ address: 't998', task: '中文任务名称非常非常非常非常非常长需要省略' }),
+  ], undefined, now);
+  assert.deepEqual(lines, [
+    '  2 active agents · 2 subagents',
+    '    this-task-name-is-way-t…  working  1m05s  0 turns  0 steps',
+    '    中文任务名称非常非常非…   working  1m05s  0 turns  0 steps',
+  ]);
+  assert.ok(lines!.every((line) => !line.includes('t999') && !line.includes('t998')), 'addresses are not rendered');
+  assert.ok(lines![1]!.includes('…'));
+  assert.deepEqual(formatAgentWidgetLines([child({ address: 't997', task: null, name: null })], undefined, now), [
+    '  1 active agent · 1 subagent',
+    '    working  1m05s  0 turns  0 steps',
   ]);
 });
 
@@ -228,7 +247,7 @@ test('registerAgentsWidget renders session metrics aboveEditor by default, hides
   assert.equal(widgets.at(-1)?.placement, 'aboveEditor');
   assert.deepEqual(widgets.at(-1)?.content, [
     '  1 active agent · 1 subagent',
-    '    t2  working  auto/deepseek-v4.1-flash  task one  正在读取 package.json  1m05s  1 turn  0 steps  ↑1.0k ↓100 R99k CH99.0% 39.1%/256k (auto)',
+    '    task one  working  auto/deepseek-v4.1-flash  正在读取 package.json  1m05s  1 turn  0 steps  ↑1.0k ↓100 R99k CH99.0% 39.1%/256k (auto)',
   ]);
   assert.ok(fileReadCalls.every((call) => call.offset !== undefined && call.limit !== undefined));
   assert.ok(fileReadCalls.every((call) => call.limit !== undefined && call.limit <= 401));
@@ -242,11 +261,11 @@ test('registerAgentsWidget renders session metrics aboveEditor by default, hides
   await runtime.refresh();
   assert.equal(widgets.at(-1)?.content, undefined, 'the widget hides when no child is alive');
 
-  terminals = [terminalInfo({ id: 't3', parent: 't0', status: 'idle', createdMs: created + 5_000, statusMs: created + 10_000, labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } })];
+  terminals = [terminalInfo({ id: 't3', parent: 't0', status: 'idle', createdMs: created + 5_000, statusMs: created + 10_000, labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE, 'pihc.task': 'idle task' } })];
   await runtime.refresh();
   assert.deepEqual(widgets.at(-1)?.content, [
     '  0 active agents · 1 subagent',
-    '    t3  idle  5s  0 turns  0 steps',
+    '    idle task  idle  5s  0 turns  0 steps',
   ]);
 
   await fire(pi, 'session_shutdown');

@@ -2,6 +2,12 @@
 
 pi shows the entries newer than your last seen version under "Extension Updates" after `pi update`.
 
+## [Unreleased]
+
+### Changed
+
+- TUI widget rows now lead with the task label instead of the herdr-core terminal address; task labels longer than 24 display columns are truncated with `…`.
+
 ## [0.4.0] - 2026-12-17
 
 ### Added

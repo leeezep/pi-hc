@@ -105,6 +105,26 @@ function padEndDisplay(text: string, width: number): string {
   return text + ' '.repeat(Math.max(0, width - displayWidth(text)));
 }
 
+/** Keep the leading task column compact without cutting CJK text in half. */
+const MAX_TASK_COLUMN_WIDTH = 24;
+
+function truncateDisplay(text: string, maxWidth: number): string {
+  if (displayWidth(text) <= maxWidth) return text;
+  const limit = Math.max(0, maxWidth - 1);
+  let out = '';
+  let width = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const charWidth = /\p{Mark}/u.test(ch) || cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)
+      ? 0
+      : codePointWidth(cp);
+    if (width + charWidth > limit) break;
+    out += ch;
+    width += charWidth;
+  }
+  return `${out}…`;
+}
+
 /** FleetView-style static lines; undefined hides the widget when no child is alive. */
 export function formatAgentWidgetLines(
   children: readonly LiveChild[],
@@ -120,20 +140,19 @@ export function formatAgentWidgetLines(
     `  ${active} active ${active === 1 ? 'agent' : 'agents'} · ${children.length} ${children.length === 1 ? 'subagent' : 'subagents'}`,
   ];
 
-  // Fixed-width columns keep rows comparable even when names/activities use CJK text.
+  // Fixed-width columns keep rows comparable even when tasks/activities use CJK text.
   const rows = shown.map((child) => {
     const status = child.status ?? (child.state === 'finished' ? 'finished' : 'unknown');
-    const detail = child.task || child.name || '';
+    const taskLabel = truncateDisplay((child.task || child.name || '').trim(), MAX_TASK_COLUMN_WIDTH);
     const activity = child.activity?.trim() || '';
     const metrics = metricsByAddress?.get(child.address) ?? baseAgentMetrics(metricsTarget(child));
     const elapsed = metrics.createdAtMs !== null
       ? formatElapsed(Math.max(0, elapsedEndMs(child, nowMs) - metrics.createdAtMs))
       : null;
     return [
-      child.address,
+      taskLabel,
       status,
       metrics.model ?? '',
-      detail,
       activity,
       elapsed ?? '',
       `${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`,
