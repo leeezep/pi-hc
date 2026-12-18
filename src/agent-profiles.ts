@@ -20,6 +20,7 @@ import {
 } from '@johnnywu/pi-agent-profiles';
 import { isThinkingLevel, type ThinkingLevel } from './thinking.ts';
 import { READ_ONLY_TOOLS } from './agent-policy.ts';
+import { swallow } from './swallow.ts';
 
 export const AGENT_PROFILE_FLAG = 'pi-hc-agent-profile';
 
@@ -237,8 +238,8 @@ export function installAgentProfile(
       startupError = `Could not load pi-hc agent profile: ${error instanceof Error ? error.message : String(error)}`;
       try {
         (ctx as { ui?: { notify?: (message: string, level?: string) => void } })?.ui?.notify?.(startupError, 'error');
-      } catch {
-        /* UI unavailable. */
+      } catch (error) {
+        swallow('agent-profiles.notify', error);
       }
     }
   });
@@ -247,8 +248,8 @@ export function installAgentProfile(
     if (startupError) {
       try {
         (ctx as { ui?: { notify?: (message: string, level?: string) => void } })?.ui?.notify?.(startupError, 'error');
-      } catch {
-        /* ignore */
+      } catch (error) {
+        swallow('agent-profiles.notify', error);
       }
       (ctx as { abort?: () => void })?.abort?.();
       return;
@@ -265,8 +266,8 @@ export function installAgentProfile(
           `Agent skill not found: ${name}`,
           'warning',
         );
-      } catch {
-        /* ignore */
+      } catch (error) {
+        swallow('agent-profiles.notify', error);
       }
     }
     if (profile.debug) {
@@ -275,8 +276,8 @@ export function installAgentProfile(
         if (cwd) {
           await writeFile(join(cwd, 'debug-system-prompt.md'), event.systemPrompt, { mode: 0o600 });
         }
-      } catch {
-        /* Best effort diagnostic only. */
+      } catch (error) {
+        swallow('agent-profiles.debugPrompt', error);
       }
     }
   });

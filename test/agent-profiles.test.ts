@@ -1,8 +1,7 @@
 /** Agent profiles: launch metadata/scope args, tool mapping, flag loading, prompt/skills application. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   AGENT_PROFILE_FLAG,
@@ -17,13 +16,7 @@ import {
   selectProfileThinking,
 } from '../src/agent-profiles.ts';
 import { delegationScopeEvent, parseAgentProfile } from '@johnnywu/pi-agent-profiles';
-import { fakePi, fire } from './test-utils.ts';
-
-function tempDir(t: { after(fn: () => void): void }, prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { fakePi, fire, withCleanup } from './test-utils.ts';
 
 const PROFILE = parseAgentProfile(`---
 name: reviewer
@@ -80,8 +73,8 @@ test('selectProfileModel validates requested models against the profile list and
   );
 });
 
-test('childProfileArgs marks every child with depth scope and carries profile identity/tools/context flags', async (t) => {
-  const dir = tempDir(t, 'pi-hc-profile-');
+test('childProfileArgs marks every child with depth scope and carries profile identity/tools/context flags', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('profile').path;
   const file = join(dir, 'reviewer.md');
   const content = `---\nname: reviewer\ntools: read, grep\nsystemPrompt: replace-all\nallowedAgents: reviewer, other\nmaxDepth: 3\n---\n\nBody.\n`;
   writeFileSync(file, content);
@@ -108,10 +101,10 @@ test('childProfileArgs marks every child with depth scope and carries profile id
 
   writeFileSync(file, content.replace('Body.', 'Changed body.'));
   await assert.rejects(readLaunchedAgent(file, launch.digest), /changed after launch/);
-});
+}));
 
-test('installAgentProfile applies prompt/skills for a launched profile and aborts on a changed definition', async (t) => {
-  const dir = tempDir(t, 'pi-hc-profile-session-');
+test('installAgentProfile applies prompt/skills for a launched profile and aborts on a changed definition', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('profile-session').path;
   const file = join(dir, 'reviewer.md');
   const content = `---\nname: reviewer\nthinking: high\nskills: review-*\nsystemPrompt: append\ndebug: true\n---\n\nReview carefully.\n`;
   writeFileSync(file, content);
@@ -156,7 +149,7 @@ test('installAgentProfile applies prompt/skills for a launched profile and abort
   assert.match(notified.at(-1)?.[0] ?? '', /changed after launch/);
   await fire(pi, 'before_agent_start', event, ctx);
   assert.equal(aborted, 1);
-});
+}));
 
 test('installAgentProfile with no flag leaves the session unprofiled', async () => {
   const pi = fakePi();
@@ -167,8 +160,8 @@ test('installAgentProfile with no flag leaves the session unprofiled', async () 
 });
 
 
-test('childProfileArgs preserves an empty inherited allowedAgents list and parseAgentLaunch validates metadata', async (t) => {
-  const dir = tempDir(t, 'pi-hc-profile-empty-');
+test('childProfileArgs preserves an empty inherited allowedAgents list and parseAgentLaunch validates metadata', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('profile-empty').path;
   const file = join(dir, 'scoped.md');
   writeFileSync(file, `---\nname: scoped\nallowedAgents: reviewer\n---\n\nBody.\n`);
   const profile = parseAgentProfile(readFileSync(file, 'utf8'), file);
@@ -180,10 +173,10 @@ test('childProfileArgs preserves an empty inherited allowedAgents list and parse
   assert.equal(parseAgentLaunch({ depth: -1 }), undefined);
   assert.equal(parseAgentLaunch({ depth: 1, allowedAgents: [3] }), undefined);
   assert.equal(parseAgentLaunch(null), undefined);
-});
+}));
 
-test('installAgentProfile listens to pi --agent delegation scope events and narrows the launch scope', async (t) => {
-  const dir = tempDir(t, 'pi-hc-profile-scope-');
+test('installAgentProfile listens to pi --agent delegation scope events and narrows the launch scope', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('profile-scope').path;
   const file = join(dir, 'scoped.md');
   const content = `---\nname: scoped\nallowedAgents: reviewer, other\nmaxDepth: 3\n---\n\nBody.\n`;
   writeFileSync(file, content);
@@ -211,10 +204,10 @@ test('installAgentProfile listens to pi --agent delegation scope events and narr
   const rootRuntime = installAgentProfile(root as never);
   root.events.emit(delegationScopeEvent, { allowedAgents: ['reviewer'], maxDepth: 0 });
   assert.deepEqual(rootRuntime.getScope(), { depth: 0, maxDepth: -1, allowedAgents: ['reviewer'] });
-});
+}));
 
-test('reviveProfileArgs restores tools/context flags from the persisted launch identity and rejects edits', async (t) => {
-  const dir = tempDir(t, 'pi-hc-profile-revive-');
+test('reviveProfileArgs restores tools/context flags from the persisted launch identity and rejects edits', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('profile-revive').path;
   const file = join(dir, 'reviewer.md');
   const content = `---\nname: reviewer\ntools: read, grep\nsystemPrompt: replace-all\nallowedAgents: reviewer\nmaxDepth: 2\n---\n\nBody.\n`;
   writeFileSync(file, content);
@@ -231,4 +224,4 @@ test('reviveProfileArgs restores tools/context flags from the persisted launch i
 
   writeFileSync(file, content.replace('Body.', 'Edited body.'));
   await assert.rejects(reviveProfileArgs(plan.launch), /changed after launch/);
-});
+}));

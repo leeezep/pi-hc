@@ -5,6 +5,7 @@
  * without auth or without an active model keeps the catalog context window.
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { swallow } from './swallow.ts';
 
 export const CONTEXT_WINDOW_ENV = 'PI_HC_CONTEXT_WINDOW';
 
@@ -39,7 +40,8 @@ export function registerContextWindowOverride(
     if (!current || current.contextWindow === override) return;
     try {
       await pi.setModel({ ...current, contextWindow: override });
-    } catch {
+    } catch (error) {
+      swallow('context-window.setModel', error);
       /* Keep the catalog context window if the host rejects the clone. */
     }
   });

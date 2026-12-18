@@ -4,6 +4,7 @@ import { formatAgentCostStats, readAgentCost, type AgentCostStats } from './agen
 import type { CoreClientLike, CoreEnv, TerminalInfo } from './core-client.ts';
 import { MAX_STEPS_ENV, MAX_TURNS_ENV, positiveLimit } from './agent-policy.ts';
 import { deliverAgentMessage } from './message-journal.ts';
+import { swallow } from './swallow.ts';
 
 export interface LimitConfig {
   maxTurns: number | null;
@@ -64,7 +65,7 @@ export function registerAgentLimits(pi: LimitPi, deps: LimitDeps): void {
     };
     const text = `[Automatic notice from the pi-hc extension] ${self.id} reached ${summary.limit}=${limit}; it is still running. ${JSON.stringify(summary)}\n${formatAgentCostStats(cost)}`;
     if (self.parent) {
-      try { await deliverAgentMessage(client, env.terminalId, self.parent, text); } catch { /* one-shot: never retry into a duplicate report */ }
+      try { await deliverAgentMessage(client, env.terminalId, self.parent, text); } catch (error) { swallow('agent-limits.parentNotice', error); }
     }
     try {
       pi.sendMessage({
@@ -73,7 +74,7 @@ export function registerAgentLimits(pi: LimitPi, deps: LimitDeps): void {
         display: false,
         details: summary,
       }, { deliverAs: 'steer' });
-    } catch { /* the parent notice remains authoritative if steering is unavailable */ }
+    } catch (error) { swallow('agent-limits.steer', error); }
   }
 
   async function check(): Promise<void> {
@@ -87,7 +88,7 @@ export function registerAgentLimits(pi: LimitPi, deps: LimitDeps): void {
   }
 
   const onTurn = (): Promise<void> => {
-    chain = chain.then(check).catch(() => undefined);
+    chain = chain.then(check).catch((error) => { swallow('agent-limits.check', error); });
     return chain;
   };
   // turn_start observes the persisted user message; turn_end runs after assistant/tool results persist.

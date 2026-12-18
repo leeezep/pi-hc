@@ -7,6 +7,7 @@ import { Type } from 'typebox';
 import { OTHER_ROW_LABEL, numberedOptionLine, runSelectDialog, type CustomDialogOptions } from './ask-dialog.ts';
 
 export const ASK_TOOL_NAME = 'ask_user_question';
+export const ASK_PROMPT_SNIPPET = 'Ask the human a structured question with options when a decision is genuinely theirs to make';
 export const OTHER_OPTION = OTHER_ROW_LABEL;
 
 export const DECLINE_TEXT =

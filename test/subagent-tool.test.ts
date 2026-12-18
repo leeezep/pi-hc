@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadAgentDefinitions, parseAgentProfile } from '@johnnywu/pi-agent-profiles';
@@ -411,7 +412,7 @@ test('subagent resume: restores profile args, resumes session, and refuses the m
   const agentsDir = home.dir('agents');
   const profileFile = join(agentsDir, 'reviewer.md');
   writeFileSync(profileFile, `---\nname: reviewer\ntools: read, grep\nsystemPrompt: replace-all\n---\n\nReview.\n`);
-  const profile = parseAgentProfile(await (await import('node:fs/promises')).readFile(profileFile, 'utf8'), profileFile);
+  const profile = parseAgentProfile(await readFile(profileFile, 'utf8'), profileFile);
   const plan = await planChildProfile(profile, { depth: 0 });
   const sessionFile = join(repo, 'saved.jsonl');
   writeFileSync(sessionFile, '{}\n');
@@ -491,7 +492,7 @@ test('subagent resume: restores profile args, resumes session, and refuses the m
 import { AGENT_LABEL_KEY } from '../src/family-core.ts';
 
 test('subagent fork uses pi --fork with full-session lineage, limits, and no message slicing', async (t) => {
-  const { repo, base } = setup(t);
+  const { home, repo, base } = setup(t);
   const source = join(repo, 'source.jsonl');
   const childSession = join(repo, 'child.jsonl');
   writeFileSync(source, '{"type":"session","id":"source"}\n');
@@ -523,7 +524,7 @@ test('subagent fork uses pi --fork with full-session lineage, limits, and no mes
   assert.equal(result.details.readOnly, false);
   assert.ok(result.details.receipt);
   assertStructured(pi.tools.get('hc_agent')!, result);
-  const rows = readHistory(preferredHistoryFile(process.env.PI_CODING_AGENT_DIR!, repo));
+  const rows = readHistory(preferredHistoryFile(home.path, repo));
   assert.equal(rows.at(-1)!.forkedFrom, source);
   await assert.rejects(execute(pi, { action: 'fork', sessionFile: join(repo, 'missing.jsonl') }, { cwd: repo }), /existing Pi session file/);
 });

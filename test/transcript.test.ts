@@ -1,8 +1,7 @@
 /** Session labels/child session directories, chunked core file.read transcript parsing, and agents read. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentLabels } from '../src/family-core.ts';
 import { registerAgentsTool } from '../src/agents-tool.ts';
@@ -14,13 +13,7 @@ import {
   readTranscript,
   sessionSlug,
 } from '../src/transcript-core.ts';
-import { assertStructured, fakeCore, fakePi, terminalInfo } from './test-utils.ts';
-
-function withRoot(t: { after(fn: () => void): void }): string {
-  const root = mkdtempSync(join(tmpdir(), 'pi-hc-transcript-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  return root;
-}
+import { assertStructured, fakeCore, fakePi, terminalInfo, withCleanup } from './test-utils.ts';
 
 test('childSessionDir: default workspace nesting, custom session dir, and already-nested child dir', () => {
   assert.equal(sessionSlug('/repo'), '--repo--');
@@ -116,8 +109,8 @@ test('readTranscript rejects empty, malformed and wrong-session headers', async 
   );
 });
 
-test('hc_agents action read uses chunked file.read for transcript, screen, and auto fallback', async (t) => {
-  const root = withRoot(t);
+test('hc_agents action read uses chunked file.read for transcript, screen, and auto fallback', withCleanup(async (cleanup) => {
+  const root = cleanup.tempDir('transcript').path;
   const sessionFile = join(root, 's2.jsonl');
   const header = { type: 'session', id: 'sess-child' };
   const user = { type: 'message', id: 'e1', parentId: null, message: { role: 'user', content: 'find bug' } };
@@ -204,4 +197,4 @@ test('hc_agents action read uses chunked file.read for transcript, screen, and a
     execute('tc', { action: 'read', target: 't0' }, undefined, undefined, {}) as Promise<unknown>,
     /not a managed direct child or a peer/,
   );
-});
+}));

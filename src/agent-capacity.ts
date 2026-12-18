@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { CoreClientLike } from './core-client.ts';
 import { platformPaths } from './platform-paths.ts';
+import { swallow } from './swallow.ts';
 
 export const MAX_ACTIVE_ENV = 'PI_HC_MAX_ACTIVE_SUBAGENTS';
 export const DEFAULT_MAX_ACTIVE_SUBAGENTS = 8;
@@ -71,7 +72,7 @@ function readReservations(root: string, now = Date.now()): ReservationRecord[] {
         continue;
       }
       records.push(record);
-    } catch { /* a concurrent release or torn reservation is not a live resident */ }
+    } catch (error) { swallow('capacity.readReservation', error); }
   }
   return records;
 }
@@ -159,7 +160,7 @@ export async function reserveCapacity(
     mkdirSync(dir, { recursive: true });
     const record: ReservationRecord = { id, root: snapshot.root, owner: taskId, createdAt: Date.now() };
     writeFileSync(join(dir, `${id}.json`), JSON.stringify(record), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-  } catch { /* advisory bookkeeping is best effort and must not block spawning */ }
+  } catch (error) { swallow('capacity.reserve', error); }
   return {
     root: snapshot.root,
     id,
@@ -168,7 +169,7 @@ export async function reserveCapacity(
     exceeded,
     warning: exceeded ? capacityWarning(snapshot.root, limit, runningAfter) : null,
     release: () => {
-      try { unlinkSync(join(dir, `${id}.json`)); } catch { /* already released/stale */ }
+      try { unlinkSync(join(dir, `${id}.json`)); } catch (error) { swallow('capacity.release', error); }
     },
   };
 }
