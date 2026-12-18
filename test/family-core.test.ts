@@ -13,7 +13,8 @@ import {
 } from '../src/family-core.ts';
 import { createSpawner, terminalNameForTask } from '../src/subagent-spawn.ts';
 import { registerAgentsTool } from '../src/agents-tool.ts';
-import { assertStructured, fakeCore, fakePi, terminalInfo } from './test-utils.ts';
+import { SESSION_ID_LABEL_KEY } from '../src/transcript-core.ts';
+import { assertStructured, fakeCore, fakePi, fakeWatch, terminalInfo } from './test-utils.ts';
 
 test('agentLabels: every pi-hc Pi is an agent, only roots publish the peer label', () => {
   assert.deepEqual(agentLabels(true), { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE, [PEER_LABEL_KEY]: PEER_LABEL_VALUE });
@@ -141,6 +142,35 @@ test('terminalNameForTask sanitizes descriptions and spawnWorker retries name_ta
   const spawned = await spawner.spawnWorker({ description: 'fix bug' }, '/w', {}, ['pi']);
   assert.deepEqual(names, ['fix-bug', 'fix-bug-2']);
   assert.equal(spawned.paneId, 't2');
+});
+
+test('waitForSession uses the shared watch events and never closes it', async () => {
+  const env = { socketPath: '/tmp/hc-test.sock', terminalId: 't0' };
+  let current = terminalInfo({ id: 't2', parent: 't0', status: 'idle', labels: {} });
+  const watch = fakeWatch({
+    connected: true,
+    terminals: () => [current],
+    park: async () => {
+      current = terminalInfo({ id: 't2', parent: 't0', status: 'idle', labels: { [SESSION_ID_LABEL_KEY]: 'child-session' } });
+      watch.notify();
+      return true;
+    },
+  });
+  let watches = 0;
+  const client = fakeCore({
+    getTerminal: async (id) => (id === 't2' ? current : null),
+    watchChildren: () => {
+      watches += 1;
+      return watch;
+    },
+  });
+  const spawner = createSpawner({ client, env, readinessTimeoutMs: 500 });
+  const ready = await spawner.waitForSession('t2');
+  assert.equal(ready.labels[SESSION_ID_LABEL_KEY], 'child-session');
+  assert.equal(watches, 1);
+  assert.equal(watch.parks.length, 1, 'waited on the core child watch instead of the poll fallback');
+  assert.ok(watch.parks[0]! > 0 && watch.parks[0]! <= 1_000);
+  assert.equal(watch.closed, false, 'the shared watch stays open for later spawns and the widget');
 });
 
 test('hc_agents tool action list returns the local family view and honors include_finished', async () => {

@@ -14,6 +14,7 @@
  * carries `herdr.space`/`herdr.tab` labels as a pane of that tab, so callers keep calling them panes.
  */
 import * as net from 'node:net';
+import { swallow } from './swallow.ts';
 
 /** Core release the request shapes were written and contract-tested against. */
 export const CORE_VERSION_PINNED = '0.1.22';
@@ -225,6 +226,8 @@ export interface WorkerWatch {
   version(id: string): number;
   /** Resolves true once `version(id)` passes `since`, false after `timeoutMs` (or on close). */
   changed(id: string, since: number, timeoutMs: number): Promise<boolean>;
+  /** Subscribe to snapshot/connection changes; returns an unsubscribe function. */
+  onChange(listener: () => void): () => void;
   close(): void;
 }
 
@@ -312,6 +315,7 @@ const NOOP_WATCH: WorkerWatch = {
     setTimeout(() => resolve(false), timeoutMs).unref?.();
     return promise;
   },
+  onChange: () => () => {},
   close: () => {},
 };
 
@@ -383,6 +387,7 @@ export class CoreWatch implements WorkerWatch {
   private epochAt = 0;
   private touchedAt = new Map<string, number>();
   private waiters = new Set<{ id: string; since: number; resolve: (v: boolean) => void; timer: NodeJS.Timeout }>();
+  private listeners = new Set<() => void>();
   private idleTimer: NodeJS.Timeout | undefined;
   private retryTimer: NodeJS.Timeout | undefined;
   private readonly firstReady = Promise.withResolvers<boolean>();
@@ -431,6 +436,12 @@ export class CoreWatch implements WorkerWatch {
     return promise;
   }
 
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    this.start();
+    return () => { this.listeners.delete(listener); };
+  }
+
   close(): void {
     this.closed = true;
     this.connected = false;
@@ -443,6 +454,7 @@ export class CoreWatch implements WorkerWatch {
       w.resolve(false);
     }
     this.waiters.clear();
+    this.listeners.clear();
     this.settleReady(false);
   }
 
@@ -467,14 +479,26 @@ export class CoreWatch implements WorkerWatch {
     }
   }
 
+  private notify(): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        swallow('core.listener', error);
+      }
+    }
+  }
+
   private touch(id: string): void {
     this.touchedAt.set(id, ++this.tick);
     this.wake();
+    this.notify();
   }
 
   private touchAll(): void {
     this.epochAt = ++this.tick;
     this.wake();
+    this.notify();
   }
 
   private snapshot(raw: unknown, seq: unknown): void {
@@ -647,7 +671,8 @@ export class CoreClient implements CoreClientLike {
     if (Object.keys(wire).length === 0) return;
     try {
       await this.request('terminal.label', { terminal: this.env.terminalId, labels: wire });
-    } catch {
+    } catch (error) {
+      swallow('core.setLabels', error);
       /* best effort: metadata never affects the pi flow */
     }
   }
@@ -662,7 +687,8 @@ export class CoreClient implements CoreClientLike {
         }
         return out;
       })
-      .catch(() => {
+      .catch((error) => {
+        swallow('core.placementLabels', error);
         this.placement = null;
         return {};
       });
@@ -800,7 +826,8 @@ export class CoreClient implements CoreClientLike {
     try {
       const result = (await this.request('server.status', {})) as { version?: unknown } | null;
       return typeof result?.version === 'string' ? result.version : null;
-    } catch {
+    } catch (error) {
+      swallow('core.serverVersion', error);
       return null;
     }
   }

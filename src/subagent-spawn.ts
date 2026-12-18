@@ -8,6 +8,7 @@ import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, t
 import { AGENT_LABEL_KEY, AGENT_LABEL_VALUE, TASK_LABEL_KEY, taskLabel } from './family-core.ts';
 import { bareSessionId } from './session-utils.ts';
 import { SESSION_ID_LABEL_KEY } from './transcript-core.ts';
+import { swallow } from './swallow.ts';
 
 export interface SpawnRuntime {
   nodePath: string;
@@ -227,42 +228,40 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
     };
   }
 
-  /** Wait until the child Pi publishes its session labels; core child events drive the wait,
-   * falling back to short polling only while the watch stream is disconnected. */
+  /** Wait until the child Pi publishes its session labels; the shared core child watch drives
+   * the wait, falling back to short polling only while its stream is disconnected. The watch is
+   * owned by CoreClient and must stay open for later spawns and the TUI widget. */
   async function waitForSession(paneId: string): Promise<TerminalInfo> {
     const watch = client.watchChildren();
     const startedAt = Date.now();
-    try {
-      for (;;) {
-        const terminal = await client.getTerminal(paneId).catch(() => null);
-        if (!terminal) throw new Error(`subagent pane ${paneId} exited before it became ready`);
-        if (terminal.state !== 'live') throw new Error(`subagent pane ${paneId} exited before it became ready`);
-        if (terminal.labels[SESSION_ID_LABEL_KEY] && (terminal.status === 'idle' || terminal.status === 'done')) return terminal;
-        if (terminal.status === 'blocked') {
-          throw new Error(`subagent pane ${paneId} is blocked on a dialog before it became ready; read its screen with hc_agents action read`);
-        }
-        if (terminal.status === 'error') {
-          throw new Error(`subagent pane ${paneId} reported an error before it became ready; read its screen with hc_agents action read`);
-        }
-        const left = startedAt + readyTimeoutMs - Date.now();
-        if (left <= 0) {
-          let tail = '';
-          try {
-            tail = (await client.read(paneId, { lines: 20 })).text.slice(-READY_TAIL_CHARS);
-          } catch { /* pane may be gone */ }
-          throw new Error(
-            `subagent pane ${paneId} did not become ready within ${Math.round(readyTimeoutMs / 1000)}s`
-            + `${tail ? `\nlast output of ${paneId}:\n${tail}` : ''}`,
-          );
-        }
-        if (watch.connected) {
-          await watch.changed(paneId, watch.version(paneId), Math.min(left, 1_000));
-        } else {
-          await delay(Math.min(100, left));
-        }
+    for (;;) {
+      const since = watch.version(paneId);
+      const terminal = await client.getTerminal(paneId).catch(() => null);
+      if (!terminal) throw new Error(`subagent pane ${paneId} exited before it became ready`);
+      if (terminal.state !== 'live') throw new Error(`subagent pane ${paneId} exited before it became ready`);
+      if (terminal.labels[SESSION_ID_LABEL_KEY] && (terminal.status === 'idle' || terminal.status === 'done')) return terminal;
+      if (terminal.status === 'blocked') {
+        throw new Error(`subagent pane ${paneId} is blocked on a dialog before it became ready; read its screen with hc_agents action read`);
       }
-    } finally {
-      watch.close();
+      if (terminal.status === 'error') {
+        throw new Error(`subagent pane ${paneId} reported an error before it became ready; read its screen with hc_agents action read`);
+      }
+      const left = startedAt + readyTimeoutMs - Date.now();
+      if (left <= 0) {
+        let tail = '';
+        try {
+          tail = (await client.read(paneId, { lines: 20 })).text.slice(-READY_TAIL_CHARS);
+        } catch (error) { swallow('subagent-spawn.readyTail', error); }
+        throw new Error(
+          `subagent pane ${paneId} did not become ready within ${Math.round(readyTimeoutMs / 1000)}s`
+          + `${tail ? `\nlast output of ${paneId}:\n${tail}` : ''}`,
+        );
+      }
+      if (watch.connected) {
+        await watch.changed(paneId, since, Math.min(left, 1_000));
+      } else {
+        await delay(Math.min(100, left));
+      }
     }
   }
 
@@ -274,7 +273,8 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
       const match = terminals.find((t) => t.state === 'live' && t.labels['pihc.session'] && bareSessionId(t.labels['pihc.session']) === wanted);
       if (!match) return null;
       return { paneId: match.id, tabId: match.labels['herdr.tab'] ?? '', tabName: match.title || '' };
-    } catch {
+    } catch (error) {
+      swallow('subagent-spawn.findExistingPane', error);
       return null;
     }
   }

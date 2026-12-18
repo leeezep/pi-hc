@@ -13,7 +13,7 @@ import {
   type LiveChild,
 } from '../src/agents-widget.ts';
 import { SESSION_FILE_LABEL_KEY, SESSION_ID_LABEL_KEY } from '../src/transcript-core.ts';
-import { fakeCore, fakePi, fire, terminalInfo } from './test-utils.ts';
+import { fakeCore, fakePi, fakeWatch, fire, terminalInfo } from './test-utils.ts';
 
 const created = new Date(2026, 11, 17, 15, 4, 5).getTime();
 const now = created + 65_000;
@@ -214,9 +214,15 @@ test('registerAgentsWidget renders session metrics aboveEditor by default, hides
       },
     }),
   ];
+  const watch = fakeWatch({ terminals: () => terminals });
+  let listCalls = 0;
   const fileReadCalls: Array<{ offset?: number; limit?: number }> = [];
   const client = fakeCore({
-    listTerminals: async () => terminals,
+    listTerminals: async () => {
+      listCalls += 1;
+      return terminals;
+    },
+    watchChildren: () => watch,
     fileRead: async (_path, opts = {}) => {
       fileReadCalls.push({ offset: opts.offset, limit: opts.limit });
       const offset = Math.max(1, opts.offset ?? 1);
@@ -249,6 +255,8 @@ test('registerAgentsWidget renders session metrics aboveEditor by default, hides
     '  1 active agent · 1 subagent',
     '    task one  working  auto/deepseek-v4.1-flash  正在读取 package.json  1m05s  1 turn  0 steps  ↑1.0k ↓100 R99k CH99.0% 39.1%/256k (auto)',
   ]);
+  assert.equal(listCalls, 0, 'a connected shared watch supplies terminal snapshots without terminal.list polling');
+  assert.equal(watch.listenerCount(), 1);
   assert.ok(fileReadCalls.every((call) => call.offset !== undefined && call.limit !== undefined));
   assert.ok(fileReadCalls.every((call) => call.limit !== undefined && call.limit <= 401));
 
@@ -270,6 +278,42 @@ test('registerAgentsWidget renders session metrics aboveEditor by default, hides
 
   await fire(pi, 'session_shutdown');
   assert.equal(widgets.at(-1)?.content, undefined);
+  assert.equal(watch.listenerCount(), 0, 'shutdown unsubscribes from the shared watch');
+  runtime.stop();
+});
+
+test('registerAgentsWidget refreshes immediately on shared watch events without polling terminal.list', async () => {
+  const env = { socketPath: '/tmp/hc.sock', terminalId: 't0' };
+  let terminals = [terminalInfo({
+    id: 't2', parent: 't0', status: 'working', createdMs: created, labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE, 'pihc.task': 'first task' },
+  })];
+  const watch = fakeWatch({ terminals: () => terminals });
+  let listCalls = 0;
+  const client = fakeCore({
+    listTerminals: async () => {
+      listCalls += 1;
+      return terminals;
+    },
+    watchChildren: () => watch,
+  });
+  const pi = fakePi();
+  const widgets: Array<{ content: string[] | undefined }> = [];
+  const ctx = { ui: { setWidget: (_key: string, content: string[] | undefined) => { widgets.push({ content }); } } };
+  const runtime = registerAgentsWidget(pi as never, { client, env, refreshMs: null, now: () => now });
+  await fire(pi, 'session_start', {}, ctx);
+  await runtime.refresh();
+  assert.equal(listCalls, 0);
+  assert.equal(widgets.at(-1)?.content?.[1]?.includes('first task'), true);
+
+  terminals = [terminalInfo({
+    id: 't2', parent: 't0', status: 'done', statusMs: created + 10_000, createdMs: created,
+    labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE, 'pihc.task': 'updated task' },
+  })];
+  watch.notify();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(widgets.at(-1)?.content?.[1]?.includes('updated task'), true, 'watch notification drives a refresh');
+  assert.equal(listCalls, 0, 'event-driven refresh does not call terminal.list');
+  await fire(pi, 'session_shutdown');
   runtime.stop();
 });
 
@@ -282,8 +326,10 @@ test('widget placement config defaults to aboveEditor and supports belowEditor',
   assert.equal(widgetPlacementFromSettings({ 'pi-hc': { widgetPlacement: 'bad' } }), 'aboveEditor');
 
   const env = { socketPath: '/tmp/hc.sock', terminalId: 't0' };
+  const child = terminalInfo({ id: 't2', parent: 't0', status: 'working', labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } });
   const client = fakeCore({
-    listTerminals: async () => [terminalInfo({ id: 't2', parent: 't0', status: 'working', labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } })],
+    listTerminals: async () => [child],
+    watchChildren: () => fakeWatch({ terminals: () => [child] }),
   });
   const pi = fakePi();
   pi.settings['pi-hc'] = { widgetPlacement: 'belowEditor' };

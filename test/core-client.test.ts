@@ -316,6 +316,29 @@ test('watch: a dropped line goes blind, wakes waiters, then reconnects with a fr
   });
 });
 
+test('watch: onChange notifies for snapshots and events and stops after unsubscribe', async () => {
+  await withEventServer(async (watch, server) => {
+    const changes: Array<string | undefined> = [];
+    const off = watch.onChange(() => changes.push(watch.get('t2')?.status));
+    const ready = watch.ready();
+    const sock = await server.nextConnection();
+    send(sock, reply(1, [terminal({ status: { state: 'working' } })]));
+    await ready;
+    assert.deepEqual(changes, ['working']);
+
+    const changed = watch.changed('t2', watch.version('t2'), 2000);
+    send(sock, event(2, 't2', 'status', { status: { state: 'blocked', kind: 'question', msg: 'Ship?' }, records: {}, reported: true, status_ms: 10 }));
+    await changed;
+    assert.deepEqual(changes, ['working', 'blocked']);
+
+    off();
+    const next = watch.changed('t2', watch.version('t2'), 2000);
+    send(sock, event(3, 't2', 'status', { status: { state: 'done' }, records: {}, reported: true, status_ms: 20 }));
+    await next;
+    assert.deepEqual(changes, ['working', 'blocked']);
+  });
+});
+
 test('watch: close resolves pending waiters with false', async () => {
   await withEventServer(async (watch, server) => {
     const ready = watch.ready();

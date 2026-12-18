@@ -15,7 +15,7 @@ import {
   type AgentMetrics,
   type MetricsTarget,
 } from './agent-metrics.ts';
-import type { CoreClientLike, CoreEnv, TerminalInfo } from './core-client.ts';
+import type { CoreClientLike, CoreEnv, TerminalInfo, WorkerWatch } from './core-client.ts';
 import { parseContextWindow } from './context-window.ts';
 import {
   AGENT_LABEL_KEY,
@@ -28,6 +28,7 @@ import {
   SESSION_FILE_LABEL_KEY,
   SESSION_ID_LABEL_KEY,
 } from './transcript-core.ts';
+import { swallow } from './swallow.ts';
 
 export const AGENTS_WIDGET_KEY = 'pi-hc-agents';
 export const AGENTS_WIDGET_REFRESH_MS = 1_500;
@@ -195,13 +196,9 @@ export function widgetPlacementFromSettings(settings: unknown): WidgetPlacement 
   return resolveWidgetPlacement((section as Record<string, unknown>).widgetPlacement);
 }
 
-export async function loadLiveChildren(
-  client: Pick<CoreClientLike, 'listTerminals'>,
-  env: CoreEnv,
-): Promise<LiveChild[]> {
-  const terminals = await client.listTerminals({ labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } });
+function liveChildrenFromTerminals(terminals: readonly TerminalInfo[], env: CoreEnv): LiveChild[] {
   return terminals
-    .filter((terminal: TerminalInfo) =>
+    .filter((terminal) =>
       terminal.state === 'live'
       && terminal.parent === env.terminalId
       && terminal.labels[AGENT_LABEL_KEY] === AGENT_LABEL_VALUE)
@@ -217,6 +214,19 @@ export async function loadLiveChildren(
     }));
 }
 
+export async function loadLiveChildren(
+  client: Pick<CoreClientLike, 'listTerminals'>,
+  env: CoreEnv,
+): Promise<LiveChild[]> {
+  const terminals = await client.listTerminals({ labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE } });
+  return liveChildrenFromTerminals(terminals, env);
+}
+
+/** Project the shared child watch snapshot without another terminal.list RPC. */
+export function liveChildrenFromWatch(watch: WorkerWatch, env: CoreEnv): LiveChild[] {
+  return liveChildrenFromTerminals(watch.list(), env);
+}
+
 interface WidgetUi {
   setWidget?: (key: string, content: string[] | undefined, options?: { placement?: string }) => void;
 }
@@ -226,9 +236,9 @@ interface ModelLookupRegistry {
 }
 
 export interface AgentsWidgetDeps {
-  client: Pick<CoreClientLike, 'listTerminals' | 'fileRead'>;
+  client: Pick<CoreClientLike, 'listTerminals' | 'fileRead' | 'watchChildren'>;
   env: CoreEnv;
-  /** Auto-refresh cadence; pass null in tests to drive refresh() manually. */
+  /** Periodic metrics/elapsed cadence; terminal snapshots are event-driven via watch. Pass null in tests. */
   refreshMs?: number | null;
   /** Clock override for creation/elapsed formatting tests. */
   now?: () => number;
@@ -252,12 +262,17 @@ export function registerAgentsWidget(
   let stopped = true;
   let lastSignature: string | null = null;
   let lastMetrics = new Map<string, AgentMetrics>();
+  let watch: WorkerWatch | null = null;
+  let unsubscribeWatch: (() => void) | null = null;
+  let refreshPromise: Promise<void> | null = null;
+  let refreshQueued = false;
   const reader = new SessionMetricsReader(deps.client, {
     resolveContextWindow: (provider, modelId) => {
       try {
         const contextWindow = registry?.find(provider, modelId)?.contextWindow;
         return typeof contextWindow === 'number' && contextWindow > 0 ? contextWindow : null;
-      } catch {
+      } catch (error) {
+        swallow('widget.resolveContextWindow', error);
         return null;
       }
     },
@@ -270,10 +285,17 @@ export function registerAgentsWidget(
     }
   }
 
+  function detachWatch(): void {
+    unsubscribeWatch?.();
+    unsubscribeWatch = null;
+    watch = null;
+  }
+
   function readPlacement(): WidgetPlacement {
     try {
       return widgetPlacementFromSettings(pi.getSettings?.());
-    } catch {
+    } catch (error) {
+      swallow('widget.readPlacement', error);
       return DEFAULT_WIDGET_PLACEMENT;
     }
   }
@@ -282,8 +304,8 @@ export function registerAgentsWidget(
     if (!ui || typeof ui.setWidget !== 'function') return;
     try {
       ui.setWidget(AGENTS_WIDGET_KEY, lines, { placement });
-    } catch {
-      /* Older pi or RPC/print mode may lack widget support. */
+    } catch (error) {
+      swallow('widget.setWidget', error);
     }
   }
 
@@ -299,7 +321,8 @@ export function registerAgentsWidget(
       const target = metricsTarget(child);
       try {
         next.set(child.address, await reader.read(target));
-      } catch {
+      } catch (error) {
+        swallow('widget.readMetrics', error);
         next.set(child.address, lastMetrics.get(child.address) ?? baseAgentMetrics(target));
       }
     }));
@@ -307,21 +330,46 @@ export function registerAgentsWidget(
     return next;
   }
 
-  async function refresh(): Promise<void> {
+  async function refreshOnce(): Promise<void> {
     if (!ui || typeof ui.setWidget !== 'function') return;
+    if (stopped) return;
     let children: LiveChild[];
     try {
-      children = await loadLiveChildren(deps.client, deps.env);
-    } catch {
+      children = watch?.connected
+        ? liveChildrenFromWatch(watch, deps.env)
+        : await loadLiveChildren(deps.client, deps.env);
+    } catch (error) {
+      swallow('widget.refresh', error);
       return; // core unreachable: keep the last rendered view
     }
+    if (stopped) return;
     const metrics = await collectMetrics(children);
+    if (stopped) return;
     lastMetrics = metrics;
     const lines = formatAgentWidgetLines(children, metrics, now());
     const signature = lines?.join('\n') ?? '';
     if (signature === lastSignature) return;
     lastSignature = signature;
     setWidget(lines);
+  }
+
+  function refresh(): Promise<void> {
+    if (refreshPromise) {
+      refreshQueued = true;
+      return refreshPromise;
+    }
+    const run = (async () => {
+      try {
+        do {
+          refreshQueued = false;
+          await refreshOnce();
+        } while (refreshQueued && !stopped);
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+    refreshPromise = run;
+    return run;
   }
 
   function schedule(): void {
@@ -335,25 +383,28 @@ export function registerAgentsWidget(
     timer.unref?.();
   }
 
-  const subscribe = (event: string, handler: (...args: unknown[]) => unknown): void => {
-    (pi as { on?: (name: string, fn: (...args: unknown[]) => unknown) => unknown }).on?.(event, handler);
-  };
-
-  subscribe('session_start', (_event: unknown, ctx: unknown) => {
+  pi.on('session_start', (_event: unknown, ctx: unknown) => {
+    detachWatch();
     captureContext(ctx);
     placement = readPlacement();
     stopped = false;
     lastSignature = null;
+    const nextWatch = deps.client.watchChildren();
+    watch = nextWatch;
+    unsubscribeWatch = nextWatch.onChange(() => {
+      if (!stopped) void refresh();
+    });
     void refresh();
     schedule();
   });
-  subscribe('session_tree', (_event: unknown, ctx: unknown) => {
+  pi.on('session_tree', (_event: unknown, ctx: unknown) => {
     captureContext(ctx);
     void refresh();
   });
-  subscribe('session_shutdown', () => {
+  pi.on('session_shutdown', () => {
     stopped = true;
     clearTimer();
+    detachWatch();
     if (lastSignature !== '') setWidget(undefined);
     lastSignature = null;
     lastMetrics = new Map();
@@ -366,6 +417,7 @@ export function registerAgentsWidget(
     stop() {
       stopped = true;
       clearTimer();
+      detachWatch();
     },
   };
 }
