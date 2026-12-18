@@ -5,8 +5,9 @@
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { CoreClientLike } from './core-client.ts';
-import { ACTIVITY_LABEL_KEY } from './family-core.ts';
+import { ACTIVITY_LABEL_KEY, TOOL_ACTIVE_LABEL_KEY } from './family-core.ts';
 import { activityMessages, resolveLocale, type ActivityMessages, type Locale } from './i18n.ts';
+import { swallow } from './swallow.ts';
 
 const MAX_ACTIVITY_LABEL = 80;
 const MAX_TARGET = 48;
@@ -84,23 +85,35 @@ export function clipActivity(text: string | null): string | null {
 
 export interface ActivityReporter {
   set(text: string | null): void;
+  setToolActive(active: boolean): void;
   flush(): Promise<void>;
 }
 
 export function createActivityReporter(client: Pick<CoreClientLike, 'setLabels'>): ActivityReporter {
   let current: string | null = null;
-  let pending: string | null | undefined;
+  let currentToolActive = false;
+  const pending: Record<string, string | null> = {};
+  let hasPending = false;
   let draining: Promise<void> | null = null;
+
+  function queue(labels: Record<string, string | null>): void {
+    Object.assign(pending, labels);
+    hasPending = true;
+    if (!draining) draining = drain();
+  }
 
   const drain = async (): Promise<void> => {
     try {
-      while (pending !== undefined) {
-        const next = pending;
-        pending = undefined;
+      // Let same-tick activity/tool-state changes coalesce into one label write.
+      await Promise.resolve();
+      while (hasPending) {
+        hasPending = false;
+        const labels = { ...pending };
+        for (const key of Object.keys(labels)) delete pending[key];
         try {
-          await client.setLabels({ [ACTIVITY_LABEL_KEY]: next });
-        } catch {
-          /* best effort: activity must never disturb the agent loop */
+          await client.setLabels(labels);
+        } catch (error) {
+          swallow('activity.setLabels', error);
         }
       }
     } finally {
@@ -113,8 +126,12 @@ export function createActivityReporter(client: Pick<CoreClientLike, 'setLabels'>
       const next = clipActivity(text);
       if (next === current) return;
       current = next;
-      pending = next;
-      if (!draining) draining = drain();
+      queue({ [ACTIVITY_LABEL_KEY]: next });
+    },
+    setToolActive(active: boolean): void {
+      if (active === currentToolActive) return;
+      currentToolActive = active;
+      queue({ [TOOL_ACTIVE_LABEL_KEY]: active ? '1' : null });
     },
     async flush(): Promise<void> {
       while (draining) await draining;
@@ -144,6 +161,7 @@ export function registerActivity(
   let waiting = false;
 
   function refresh(): void {
+    reporter.setToolActive(active.size > 0);
     if (waiting) {
       reporter.set(m.waitingForInput);
       return;
@@ -162,6 +180,7 @@ export function registerActivity(
     active.clear();
     lastToolId = null;
     reporter.set(null);
+    reporter.setToolActive(false);
   }
 
   pi.on('session_start', () => {

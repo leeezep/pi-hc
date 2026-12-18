@@ -20,7 +20,7 @@ import {
   type AgentScope,
 } from './agent-profiles.ts';
 import { CONTEXT_WINDOW_ENV, parseContextWindow } from './context-window.ts';
-import type { CoreClientLike, CoreEnv } from './core-client.ts';
+import type { CoreClientLike, CoreEnv, TerminalInfo } from './core-client.ts';
 import { delegationEnv } from './delegation-core.ts';
 import { loadFamily } from './family-core.ts';
 import {
@@ -71,6 +71,7 @@ import {
   SESSION_FILE_LABEL_KEY,
 } from './transcript-core.ts';
 import { HC_AGENT_OUTPUT_SCHEMA } from './output-schemas.ts';
+import { swallow } from './swallow.ts';
 
 type ToolParams = Record<string, unknown> | undefined;
 
@@ -86,7 +87,7 @@ const SUBAGENT_MANUAL = [
   '',
   'spawn — starts a Pi worker in a child terminal (parent = this terminal). `prompt` is the complete task; `description` labels the terminal (pihc.task) and the TUI widget. Optional `agent` selects a Markdown profile from ~/.pi/agent/agents or .pi/agents (fields: name, description, models, thinking, thinkingLevels, tools, skills, allowedAgents, maxDepth, systemPrompt, debug). Optional `cwd` targets an existing directory; default is this session cwd. `tab` places the child in a named app tab (`main` = your tab); omit it to keep it as a sub-agent row under your agent. Optional `model` selects the worker model; append `:off`…`:max` (`provider/model:high` or `:high`) to override the profile `thinking` default for this call. Choose the profile/model/level by task shape: low for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Without a suffix, the profile `thinking` default applies, else your current model/thinking. `pi-hc.maxThinking` in Pi settings caps the effective thinking level and rejects launches above it. Optional `contextWindow` (positive integer tokens) overrides the child model\'s context window for compaction and usage stats. Model, thinking and contextWindow are persisted in history and restored on resume.',
   '',
-  'The tool returns once the prompt has been typed into the child through hc terminal.send. The worker receives it as a <hc from="..."> message. Instruct it (or let the delegation section tell it) to send its final report with hc_agents action send; its health notices and core blocked/error/exit notes also arrive in your terminal input. Read a child with hc_agents action read; send follow-ups with hc_agents action send; interrupt/kill/remove with hc_agents action stop/rm; restart it with hc_agents action renew.',
+  'The tool returns once the prompt has been typed into the child through hc terminal.send. The worker receives it as a <hc from="..."> message. Instruct it (or let the delegation section tell it) to send its final report with hc_agents action send; the parent also receives automatic pi-hc notices for child errors, blocked dialogs, aborts, silent completions and stalls (core blocked/error/exit notes may also arrive in terminal input). Read a child with hc_agents action read; send follow-ups with hc_agents action send; interrupt/kill/remove with hc_agents action stop/rm; restart it with hc_agents action renew.',
   '',
   'Worker coordination — workers see siblings with hc_agents action list and can message them with hc_agents action send; hc_agents action read cannot read a sibling transcript (only direct children and peers). A sibling\'s direct children are outside a worker\'s family view: decide from the user task whether that coordination is needed, and if so state the route in the worker prompt.',
   '',
@@ -132,18 +133,21 @@ function historyFileFor(cwd: string): string {
   return preferredHistoryFile(dirname(defaultAgentSessionsDir()), cwd);
 }
 
-function resolveTaskIdQuery(query: string, candidates: Iterable<string>): { taskId: string } | { error: string } {
+function resolveTaskIdQuery(
+  query: string,
+  candidates: Iterable<string>,
+): { ok: true; taskId: string } | { ok: false; error: string } {
   const trimmed = query.trim();
-  if (!trimmed) return { error: 'taskId is required.' };
+  if (!trimmed) return { ok: false, error: 'taskId is required.' };
   const unique = Array.from(new Set(candidates));
   const exact = unique.find((candidate) => candidate === trimmed);
-  if (exact) return { taskId: exact };
-  if (trimmed.length < 4) return { error: `task id prefix "${trimmed}" is too short (minimum 4 characters).` };
+  if (exact) return { ok: true, taskId: exact };
+  if (trimmed.length < 4) return { ok: false, error: `task id prefix "${trimmed}" is too short (minimum 4 characters).` };
   const lower = trimmed.toLowerCase();
   const matches = unique.filter((candidate) => candidate.toLowerCase().startsWith(lower));
-  if (matches.length === 1) return { taskId: matches[0]! };
-  if (matches.length > 1) return { error: `ambiguous task id "${trimmed}" matches ${matches.slice(0, 5).join(', ')}${matches.length > 5 ? `, ... (+${matches.length - 5} more)` : ''}.` };
-  return { error: `unknown task id "${trimmed}".` };
+  if (matches.length === 1) return { ok: true, taskId: matches[0]! };
+  if (matches.length > 1) return { ok: false, error: `ambiguous task id "${trimmed}" matches ${matches.slice(0, 5).join(', ')}${matches.length > 5 ? `, ... (+${matches.length - 5} more)` : ''}.` };
+  return { ok: false, error: `unknown task id "${trimmed}".` };
 }
 
 function writeHistoryRow(entry: HistoryEntry): void {
@@ -221,7 +225,7 @@ export interface RenewedChildResult {
 
 export interface SubagentToolRuntime {
   renewChild(
-    terminal: import('./core-client.ts').TerminalInfo,
+    terminal: TerminalInfo,
     task: string,
     limits: { maxTurns?: unknown; maxSteps?: unknown },
     toolCtx?: unknown,
@@ -240,8 +244,8 @@ export function registerSubagentTool(
   });
 
   async function cleanupPane(paneId: string): Promise<void> {
-    try { await client.kill(paneId); } catch { /* already gone */ }
-    try { await client.remove(paneId); } catch { /* core reaps finished terminals */ }
+    try { await client.kill(paneId); } catch (error) { swallow('subagent-tool.cleanupKill', error); }
+    try { await client.remove(paneId); } catch (error) { swallow('subagent-tool.cleanupRemove', error); }
   }
 
   async function executeSpawn(params: Record<string, unknown>, toolCtx: unknown, resultAction: 'spawn' | 'fork' = 'spawn') {
@@ -491,7 +495,7 @@ export function registerSubagentTool(
     if (!rawTaskId) return toolError('Error: missing taskId for resume.');
     const history = readHistoryTree(dirname(defaultAgentSessionsDir()));
     const resolved = resolveTaskIdQuery(rawTaskId, history.map((row) => row.taskId));
-    if ('error' in resolved) return toolError(`Error: ${resolved.error}`);
+    if (!resolved.ok) return toolError(`Error: ${resolved.error}`);
     const taskId = resolved.taskId;
     const latest = latestGeneration(history, taskId);
     if (!latest) return toolError(`Error: no history for task "${taskId}".`);
@@ -672,7 +676,7 @@ export function registerSubagentTool(
   }
 
   async function renewChild(
-    oldTerminal: import('./core-client.ts').TerminalInfo,
+    oldTerminal: TerminalInfo,
     task: string,
     limits: { maxTurns?: unknown; maxSteps?: unknown },
     toolCtx?: unknown,

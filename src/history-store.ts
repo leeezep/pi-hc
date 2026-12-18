@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { historyFilePath, preferredHistoryFile } from './storage-layout.ts';
 import type { AgentLaunch } from './agent-profiles.ts';
+import type { ModelUsageTotal } from './agent-metrics.ts';
 import type { ThinkingLevel } from './thinking.ts';
 
 export { historyFilePath, preferredHistoryFile };
@@ -24,6 +25,16 @@ export function applyReportedSessionFile(
 ): string | null {
   if (typeof reported === 'string' && /\.jsonl$/i.test(reported)) return reported;
   return current;
+}
+
+/** Watermark for usage already mirrored to the parent: one field so file, scan position and totals stay consistent. */
+export interface UsageCounted {
+  /** Child session file whose entries produced this watermark. */
+  sessionFile: string;
+  /** Number of session lines scanned at the last successful mirror. */
+  lines: number;
+  /** Cumulative own per-model usage already appended to the parent session. */
+  byModel: Record<string, ModelUsageTotal['usage']>;
 }
 
 export interface HistoryEntry {
@@ -60,9 +71,8 @@ export interface HistoryEntry {
   consumedAt?: number | null;
   closedAt?: number | null;
   revivedFrom?: string | null;
-  /** D178 usage count and the session file it belongs to: resume-from-ledger must not re-report. */
-  usageCountedLines?: number;
-  usageCountedFile?: string;
+  /** Last mirrored own usage per `provider/model` (cumulative), with its session file and scan position. */
+  usageCounted?: UsageCounted;
   /** Writer marker (spawn / poll-settle / poll-timeout / gc / zombie-sweep …) for auditability. */
   via?: string;
 }

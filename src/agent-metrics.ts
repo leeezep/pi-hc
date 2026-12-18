@@ -3,7 +3,9 @@
  * steps, cumulative token totals, latest cache-hit rate, context usage and model — formatted like
  * Pi's main footer. Session JSONL is scanned incrementally through core `file.read` offset/limit chunks
  * (never a whole-file request), following the latest branch by walking parentId from the newest
- * entry while totals still include every billed entry (matching Pi's session stats).
+ * entry. Own counters (turns, steps, tokens, cost, per-model usage) exclude inherited entries
+ * copied by `fork` (timestamp before the child session header) and mirrored `kind: "subagent"`
+ * ledger entries; context occupancy still projects the full branch so fork context stays accurate.
  */
 import type { CoreClientLike, FileReadResult } from './core-client.ts';
 
@@ -14,6 +16,24 @@ export interface AgentTokenUsage {
   cacheWrite: number;
 }
 
+export interface ModelUsageCost {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+}
+
+/** Cumulative usage attributed to one provider/model inside a session, ready for `pi.appendUsage`. */
+export interface ModelUsageTotal {
+  provider: string;
+  model: string;
+  usage: AgentTokenUsage & {
+    totalTokens: number;
+    cost: ModelUsageCost;
+  };
+}
+
 export interface AgentMetrics {
   createdAtMs: number | null;
   turns: number;
@@ -22,9 +42,12 @@ export interface AgentMetrics {
   contextWindow: number | null;
   contextTokens: number | null;
   contextPercent: number | null;
+  /** This session's own billed tokens; `kind: "subagent"` usage entries mirrored from children are excluded. */
   usage: AgentTokenUsage;
   cacheHitRate: number | null;
   cost?: number | null;
+  /** Own usage per provider/model (see `usage`); populated by `SessionMetricsReader` and `baseAgentMetrics`. */
+  usageByModel?: ModelUsageTotal[];
 }
 
 export interface MetricsTarget {
@@ -39,6 +62,7 @@ export interface MetricsTarget {
 interface NormalizedUsage extends AgentTokenUsage {
   totalTokens: number;
   cost: number | null;
+  costParts: ModelUsageCost | null;
 }
 
 interface RawEntry {
@@ -49,6 +73,8 @@ interface RawEntry {
   provider?: unknown;
   modelId?: unknown;
   usage?: unknown;
+  kind?: unknown;
+  model?: unknown;
   content?: unknown;
   summary?: unknown;
   message?: unknown;
@@ -69,6 +95,8 @@ interface MetricEntry {
 interface SessionState {
   linesScanned: number;
   headerCreatedMs: number | null;
+  /** The header carries `parentSession`: entries stamped before the header are inherited history. */
+  isFork: boolean;
   entries: Map<string, MetricEntry>;
   leafId: string | null;
   usage: AgentTokenUsage;
@@ -77,6 +105,9 @@ interface SessionState {
   turns: number;
   steps: number;
   cacheHitRate: number | null;
+  usageByModel: Map<string, ModelUsageTotal>;
+  currentProvider: string | null;
+  currentModel: string | null;
 }
 
 export interface SessionMetricsReaderOptions {
@@ -112,12 +143,33 @@ function normalizeUsage(raw: unknown): NormalizedUsage | null {
   const cacheWrite = finiteCount(record.cacheWrite);
   const totalTokens = finiteCount(record.totalTokens) || input + output + cacheRead + cacheWrite;
   if (totalTokens === 0) return null;
-  const rawCost = asRecord(record.cost)?.total;
-  const cost = typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : null;
-  return { input, output, cacheRead, cacheWrite, totalTokens, cost };
+  const rawCost = asRecord(record.cost);
+  const rawTotal = rawCost?.total;
+  const cost = typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal >= 0 ? rawTotal : null;
+  let costParts: ModelUsageCost | null = null;
+  if (rawCost) {
+    const part = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0);
+    const inputCost = part(rawCost.input);
+    const outputCost = part(rawCost.output);
+    const cacheReadCost = part(rawCost.cacheRead);
+    const cacheWriteCost = part(rawCost.cacheWrite);
+    costParts = {
+      input: inputCost,
+      output: outputCost,
+      cacheRead: cacheReadCost,
+      cacheWrite: cacheWriteCost,
+      total: cost ?? inputCost + outputCost + cacheReadCost + cacheWriteCost,
+    };
+  }
+  return { input, output, cacheRead, cacheWrite, totalTokens, cost, costParts };
 }
 
-function addUsage(state: SessionState, usage: NormalizedUsage): void {
+/** Excludes `kind: "subagent"` usage entries: children's own usage is mirrored by the parent ledger separately. */
+function isOwnBilledUsage(type: string | null, raw: RawEntry): boolean {
+  return !(type === 'usage' && raw.kind === 'subagent');
+}
+
+function addUsage(state: SessionState, usage: NormalizedUsage, provider: string | null, model: string | null): void {
   state.usage.input += usage.input;
   state.usage.output += usage.output;
   state.usage.cacheRead += usage.cacheRead;
@@ -125,6 +177,36 @@ function addUsage(state: SessionState, usage: NormalizedUsage): void {
   if (usage.cost !== null) {
     state.cost += usage.cost;
     state.hasCost = true;
+  }
+  if (!provider || !model) return;
+  const key = `${provider}\u0000${model}`;
+  let total = state.usageByModel.get(key);
+  if (!total) {
+    total = {
+      provider,
+      model,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    };
+    state.usageByModel.set(key, total);
+  }
+  total.usage.input += usage.input;
+  total.usage.output += usage.output;
+  total.usage.cacheRead += usage.cacheRead;
+  total.usage.cacheWrite += usage.cacheWrite;
+  total.usage.totalTokens += usage.totalTokens;
+  if (usage.costParts) {
+    total.usage.cost.input += usage.costParts.input;
+    total.usage.cost.output += usage.costParts.output;
+    total.usage.cost.cacheRead += usage.costParts.cacheRead;
+    total.usage.cost.cacheWrite += usage.costParts.cacheWrite;
+    total.usage.cost.total += usage.costParts.total;
   }
 }
 
@@ -204,6 +286,7 @@ function createState(): SessionState {
   return {
     linesScanned: 0,
     headerCreatedMs: null,
+    isFork: false,
     entries: new Map(),
     leafId: null,
     usage: { ...EMPTY_USAGE },
@@ -212,12 +295,16 @@ function createState(): SessionState {
     turns: 0,
     steps: 0,
     cacheHitRate: null,
+    usageByModel: new Map(),
+    currentProvider: null,
+    currentModel: null,
   };
 }
 
 function resetState(state: SessionState): void {
   state.linesScanned = 0;
   state.headerCreatedMs = null;
+  state.isFork = false;
   state.entries.clear();
   state.leafId = null;
   state.usage = { ...EMPTY_USAGE };
@@ -226,6 +313,9 @@ function resetState(state: SessionState): void {
   state.turns = 0;
   state.steps = 0;
   state.cacheHitRate = null;
+  state.usageByModel.clear();
+  state.currentProvider = null;
+  state.currentModel = null;
 }
 
 function applyEntry(state: SessionState, raw: RawEntry): void {
@@ -234,23 +324,53 @@ function applyEntry(state: SessionState, raw: RawEntry): void {
   const role = stringOf(message?.role);
   const entryUsage = normalizeUsage(raw.usage);
   const messageUsage = normalizeUsage(message?.usage);
+  // Fork copies source entries verbatim but stamps them before the new header; they belong to
+  // the ancestor's own accounting, never to this child's own usage/turns/steps.
+  const timestampMs = parseTimestamp(raw.timestamp);
+  const inherited = state.isFork && state.headerCreatedMs !== null
+    && (timestampMs === null || timestampMs < state.headerCreatedMs);
+  const ownBilled = !inherited && isOwnBilledUsage(type, raw);
 
-  if (type === 'usage' || type === 'compaction' || type === 'branch_summary') {
-    if (entryUsage) addUsage(state, entryUsage);
+  if (type === 'model_change') {
+    const changedProvider = stringOf(raw.provider);
+    const changedModel = stringOf(raw.modelId);
+    if (changedProvider) state.currentProvider = changedProvider;
+    if (changedModel) state.currentModel = changedModel;
+  }
+
+  if (ownBilled && (type === 'usage' || type === 'compaction' || type === 'branch_summary')) {
+    if (entryUsage) {
+      const provider = stringOf(raw.provider) ?? state.currentProvider;
+      const model = stringOf(raw.model) ?? stringOf(raw.modelId) ?? state.currentModel;
+      addUsage(state, entryUsage, provider, model);
+    }
   }
   if (type === 'message') {
-    if (role === 'user') state.turns += 1;
+    if (role === 'user' && !inherited) state.turns += 1;
     if (role === 'assistant') {
-      state.steps += countToolCalls(message);
-      const usage = messageUsage ?? entryUsage;
-      if (usage) {
-        addUsage(state, usage);
-        const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
-        state.cacheHitRate = prompt > 0 ? (usage.cacheRead / prompt) * 100 : null;
+      const provider = stringOf(message?.provider) ?? stringOf(raw.provider);
+      const model = stringOf(message?.model) ?? stringOf(raw.modelId);
+      if (provider) state.currentProvider = provider;
+      if (model) state.currentModel = model;
+      if (!inherited) {
+        state.steps += countToolCalls(message);
+        const usage = messageUsage ?? entryUsage;
+        if (usage) {
+          addUsage(state, usage, provider ?? state.currentProvider, model ?? state.currentModel);
+          const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
+          state.cacheHitRate = prompt > 0 ? (usage.cacheRead / prompt) * 100 : null;
+        }
       }
     } else if (role === 'toolResult') {
       const usage = messageUsage ?? entryUsage;
-      if (usage) addUsage(state, usage);
+      if (usage && !inherited) {
+        addUsage(
+          state,
+          usage,
+          stringOf(message?.provider) ?? stringOf(raw.provider) ?? state.currentProvider,
+          stringOf(message?.model) ?? stringOf(raw.modelId) ?? state.currentModel,
+        );
+      }
     }
   }
 
@@ -379,10 +499,15 @@ function computeMetrics(
     usage: { ...state.usage },
     cacheHitRate: state.cacheHitRate,
     cost: state.hasCost ? state.cost : null,
+    usageByModel: [...state.usageByModel.values()].map((total) => ({
+      provider: total.provider,
+      model: total.model,
+      usage: { ...total.usage, cost: { ...total.usage.cost } },
+    })),
   };
 }
 
-function headerFromChunk(chunk: FileReadResult, sessionId: string): { createdMs: number | null } {
+function headerFromChunk(chunk: FileReadResult, sessionId: string): { createdMs: number | null; isFork: boolean } {
   if (chunk.lines === 0 || !chunk.text.trim()) throw new Error('Session file is empty.');
   const line = chunk.text.split('\n')[0] ?? '';
   let parsed: unknown;
@@ -395,7 +520,11 @@ function headerFromChunk(chunk: FileReadResult, sessionId: string): { createdMs:
   if (header?.type !== 'session' || header.id !== sessionId) {
     throw new Error('Session file does not hold its reported session.');
   }
-  return { createdMs: parseTimestamp(header.timestamp) };
+  const parentSession = header.parentSession;
+  return {
+    createdMs: parseTimestamp(header.timestamp),
+    isFork: typeof parentSession === 'string' && parentSession.length > 0,
+  };
 }
 
 function chunkLines(chunk: FileReadResult): string[] {
@@ -471,6 +600,7 @@ export function baseAgentMetrics(target: MetricsTarget): AgentMetrics {
     usage: { ...EMPTY_USAGE },
     cacheHitRate: null,
     cost: null,
+    usageByModel: [],
   };
 }
 
@@ -503,6 +633,13 @@ export class SessionMetricsReader {
     }
   }
 
+  /** Lines scanned for a session so far (header included); null when no state exists yet. */
+  scannedLines(target: Pick<MetricsTarget, 'sessionFile' | 'sessionId'>): number | null {
+    const key = SessionMetricsReader.key(target);
+    if (!key) return null;
+    return this.states.get(key)?.linesScanned ?? null;
+  }
+
   async read(target: MetricsTarget): Promise<AgentMetrics> {
     const base = baseAgentMetrics(target);
     const { sessionFile, sessionId } = target;
@@ -521,6 +658,7 @@ export class SessionMetricsReader {
         const head = await this.client.fileRead(sessionFile, { offset: 1, limit: 1 });
         const header = headerFromChunk(head, sessionId);
         state.headerCreatedMs = header.createdMs;
+        state.isFork = header.isFork;
         state.linesScanned = 1;
       }
       await scanAppended(this.client, sessionFile, state, this.chunkSize, this.maxChunks);

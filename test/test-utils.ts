@@ -105,6 +105,7 @@ export interface FakePi {
   entries: Array<[string, unknown]>;
   sent: SentMessage[];
   userSent: Array<{ content: string; opts?: unknown }>;
+  usage: Array<Record<string, unknown>>;
   events: {
     emitted: Array<{ channel: string; data: unknown }>;
     on(channel: string, handler: PiHandler): () => void;
@@ -118,6 +119,7 @@ export interface FakePi {
   appendEntry(customType: string, data: unknown): void;
   sendMessage(msg: SentMessage['msg'], opts?: Record<string, unknown>): void;
   sendUserMessage(content: unknown, opts?: unknown): void;
+  appendUsage(record: Record<string, unknown>): void;
   getActiveTools(): string[];
   setActiveTools(names: string[]): void;
   getAllTools(): Array<{ name: string }>;
@@ -136,6 +138,7 @@ export function fakePi(): FakePi {
   const sent: SentMessage[] = [];
   const userSent: Array<{ content: string; opts?: unknown }> = [];
   const entries: Array<[string, unknown]> = [];
+  const usage: Array<Record<string, unknown>> = [];
   const emitted: Array<{ channel: string; data: unknown }> = [];
   const thinkingSets: string[] = [];
   const settings: Record<string, unknown> = {};
@@ -149,6 +152,7 @@ export function fakePi(): FakePi {
     entries,
     sent,
     userSent,
+    usage,
     events: {
       emitted,
       on(channel, handler) {
@@ -173,6 +177,7 @@ export function fakePi(): FakePi {
     appendEntry(customType, data) { entries.push([customType, data]); },
     sendMessage(msg, opts) { sent.push({ msg, opts }); },
     sendUserMessage(content, opts) { userSent.push({ content: String(content ?? ''), opts }); },
+    appendUsage(record) { usage.push(record); },
     getActiveTools: () => [...tools.keys()],
     setActiveTools: () => undefined,
     getAllTools: () => [...tools.keys()].map((name) => ({ name })),
@@ -215,24 +220,43 @@ export function fakeWatch(opts: {
   terminals?: () => readonly TerminalInfo[];
   connected?: boolean;
   park?: (ms: number) => boolean | Promise<boolean>;
-} = {}): WorkerWatch & { parks: number[] } {
+} = {}): WorkerWatch & {
+  parks: number[];
+  closed: boolean;
+  notify(): void;
+  listenerCount(): number;
+  setConnected(value: boolean): void;
+} {
   const parks: number[] = [];
+  const listeners = new Set<() => void>();
   let version = 0;
-  return {
+  let connected = opts.connected ?? true;
+  const watch = {
     parks,
-    connected: opts.connected ?? true,
-    ready: async () => opts.connected ?? true,
-    get: (id) => opts.terminals?.().find((t) => t.id === id),
+    get connected() { return connected; },
+    closed: false,
+    ready: async () => connected,
+    get: (id: string) => opts.terminals?.().find((t) => t.id === id),
     list: () => [...(opts.terminals?.() ?? [])],
     version: () => version,
-    changed: async (_id, _since, ms) => {
+    changed: async (_id: string, _since: number, ms: number) => {
       parks.push(ms);
       const woke = await (opts.park?.(ms) ?? false);
       version += 1;
       return woke;
     },
-    close: () => {},
+    onChange: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    notify: () => {
+      for (const listener of [...listeners]) listener();
+    },
+    listenerCount: () => listeners.size,
+    setConnected: (value: boolean) => { connected = value; },
+    close: () => { watch.closed = true; },
   };
+  return watch;
 }
 
 export function fakeCore(over: Partial<CoreClientLike> = {}): CoreClientLike {
@@ -260,4 +284,51 @@ export function fakeCore(over: Partial<CoreClientLike> = {}): CoreClientLike {
 
 export function jsonl(...lines: unknown[]): string {
   return lines.map((line) => JSON.stringify(line)).join('\n') + '\n';
+}
+
+export interface ManualTimers {
+  now(): number;
+  setTimeout(handler: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+  advance(ms: number): void;
+  pending(): number;
+}
+
+/** Deterministic timer queue shared by `notice-batcher` and `parent-notices` tests. */
+export function manualTimers(start = 1_000_000): ManualTimers {
+  let time = start;
+  let seq = 0;
+  const tasks = new Map<number, { at: number; fn: () => void }>();
+  return {
+    now: () => time,
+    setTimeout(handler, ms) {
+      const id = ++seq;
+      tasks.set(id, { at: time + Math.max(0, ms), fn: handler });
+      return id;
+    },
+    clearTimeout(handle) {
+      tasks.delete(handle as number);
+    },
+    advance(ms) {
+      const target = time + Math.max(0, ms);
+      for (;;) {
+        let nextId: number | null = null;
+        let nextAt = Infinity;
+        for (const [id, task] of tasks) {
+          if (task.at > target) continue;
+          if (task.at < nextAt || (task.at === nextAt && (nextId === null || id < nextId))) {
+            nextId = id;
+            nextAt = task.at;
+          }
+        }
+        if (nextId === null) break;
+        const task = tasks.get(nextId)!;
+        tasks.delete(nextId);
+        time = task.at;
+        task.fn();
+      }
+      time = target;
+    },
+    pending: () => tasks.size,
+  };
 }

@@ -1,15 +1,12 @@
 /** hc_agents tool: global ls, session-preserving renew orchestration, stop/rm and receipts. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { TerminalInfo } from '../src/core-client.ts';
 import { registerAgentsTool } from '../src/agents-tool.ts';
 import { agentLabels } from '../src/family-core.ts';
-import { deliverAgentMessage } from '../src/message-journal.ts';
+import { deliverAgentMessage, listInbox } from '../src/message-journal.ts';
 import { SESSION_ID_LABEL_KEY } from '../src/transcript-core.ts';
-import { assertStructured, fakeCore, fakePi, terminalInfo } from './test-utils.ts';
+import { assertStructured, fakeCore, fakePi, terminalInfo, withCleanup } from './test-utils.ts';
 
 function labelCore(terminals: TerminalInfo[]) {
   const records = new Map(terminals.map((t) => [t.id, { ...t, labels: { ...t.labels } }]));
@@ -191,12 +188,8 @@ test('hc_agents stop interrupts/kills a child and rm kills then removes it', asy
   assert.deepEqual(third.calls, ['kill:t3']);
 });
 
-test('hc_agents send uses hc terminal.send, reports parent deliveries, and notifies the parent on sibling failure', async (t) => {
-  const state = await mkdtemp(join(tmpdir(), 'pi-hc-agents-send-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = state;
-  t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
+test('hc_agents send uses hc terminal.send, tags messages with the sender taskId, and notifies the parent on sibling failure', withCleanup(async (cleanup) => {
+  cleanup.env().set('PI_CODING_AGENT_DIR', cleanup.tempDir('agents-send').path);
   const self = terminalInfo({ id: 't2', parent: 't1', status: 'working', statusApp: 'pi', labels: agentLabels(false) });
   const parent = terminalInfo({ id: 't1', status: 'idle', statusApp: 'pi', labels: agentLabels(true) });
   const sibling = terminalInfo({ id: 't4', parent: 't1', state: 'finished', statusApp: 'pi', labels: agentLabels(false) });
@@ -211,23 +204,25 @@ test('hc_agents send uses hc terminal.send, reports parent deliveries, and notif
       return { turn: 3, status: 'submitted', started: true };
     },
   });
-  let reports = 0;
   const pi = fakePi();
   registerAgentsTool(pi as never, {
     client,
     env: { socketPath: '/tmp/hc.sock', terminalId: 't2' },
-    onParentReport: () => { reports += 1; },
+    getOwnTaskId: () => 'task-identity-1',
   });
   const execute = pi.tools.get('hc_agents')!.execute!;
   const delivered = await execute('tc', { action: 'send', message: 'to parent' }, undefined, undefined, {}) as {
-    details: { target: string; sent: boolean; receipt: { messageId: string; core: { turn: number } } };
+    details: { target: string; sent: boolean; receipt: { messageId: string; taskId?: string; core: { turn: number } } };
   };
   assert.equal(delivered.details.target, 't1');
   assert.equal(delivered.details.sent, true);
   assert.equal(delivered.details.receipt.core.turn, 3);
+  assert.equal(delivered.details.receipt.taskId, 'task-identity-1', 'receipt carries the sender task identity');
   assertStructured(pi.tools.get('hc_agents')!, delivered);
   assert.equal(sent[0]!.text, 'to parent', 'raw text goes through core; core adds <hc from>');
-  assert.equal(reports, 1);
+  const inboxRecord = listInbox('t1')[0]!;
+  assert.equal(inboxRecord.text, 'to parent');
+  assert.equal(inboxRecord.taskId, 'task-identity-1', 'journal inbox record carries the sender identity');
 
   failSibling = true;
   await assert.rejects(
@@ -236,16 +231,11 @@ test('hc_agents send uses hc terminal.send, reports parent deliveries, and notif
   );
   assert.equal(sent.at(-1)!.target, 't1');
   assert.match(sent.at(-1)!.text, /Automatic notice/);
-  assert.equal(reports, 1, 'a failure notice is not a parent report');
   await assert.rejects(execute('tc', { action: 'send', message: '' }, undefined, undefined, {}) as Promise<unknown>, /message/i);
-});
+}));
 
-test('hc_agents inbox, ack and stats return structured content matching outputSchema', async (t) => {
-  const state = await mkdtemp(join(tmpdir(), 'pi-hc-agents-structured-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = state;
-  t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
+test('hc_agents inbox, ack and stats return structured content matching outputSchema', withCleanup(async (cleanup) => {
+  cleanup.env().set('PI_CODING_AGENT_DIR', cleanup.tempDir('agents-structured').path);
 
   const self = terminalInfo({ id: 't2', parent: 't1', status: 'working', statusApp: 'pi', labels: agentLabels(false) });
   const parent = terminalInfo({ id: 't1', status: 'idle', statusApp: 'pi', labels: agentLabels(true) });
@@ -286,4 +276,4 @@ test('hc_agents inbox, ack and stats return structured content matching outputSc
   assert.equal(stats.details.agents[0]!.stopReason, 'completed');
   assert.equal(stats.details.agents[0]!.cost.available, false);
   assertStructured(tool, stats);
-});
+}));

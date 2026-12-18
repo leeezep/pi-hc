@@ -8,11 +8,14 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { platformPaths } from './platform-paths.ts';
 import type { CoreClientLike, SendResult } from './core-client.ts';
+import { swallow } from './swallow.ts';
 
 export interface MessageReceipt {
   messageId: string;
   source: string;
   target: string;
+  /** Sender's task identity when it is a delegated worker (the message's "identity card"). */
+  taskId?: string | null;
   accepted: boolean;
   timestamp: string;
   delivered: boolean;
@@ -26,6 +29,10 @@ export interface MessageReceipt {
   };
   journaled: boolean;
   journal?: { outbox: boolean; inbox: boolean };
+}
+
+export interface MessageMeta {
+  taskId?: string | null;
 }
 
 export interface InboxRecord extends MessageReceipt {
@@ -53,10 +60,11 @@ function parseRecords(file: string): InboxRecord[] {
         if (value && typeof value.messageId === 'string' && (value.direction === 'inbox' || value.direction === 'outbox' || value.direction === 'ack')) {
           records.push(value);
         }
-      } catch { /* ignore a torn legacy line */ }
+      } catch (error) { swallow('journal.parse-line', error); }
     }
     return records;
-  } catch {
+  } catch (error) {
+    swallow('journal.read', error);
     return [];
   }
 }
@@ -93,20 +101,26 @@ export function receiptForSend(
   };
 }
 
+function withTaskId(receipt: MessageReceipt, meta?: MessageMeta): MessageReceipt {
+  if (meta?.taskId) return { ...receipt, taskId: meta.taskId };
+  return receipt;
+}
+
 /** Persist both views after delivery. Journal failures are reported in the receipt, not retried via PTY. */
-export function journalDelivered(receipt: MessageReceipt, text: string): MessageReceipt {
-  const base = { ...receipt, journaled: true, text, readAt: null, ackAt: null };
+export function journalDelivered(receipt: MessageReceipt, text: string, meta?: MessageMeta): MessageReceipt {
+  const next = withTaskId(receipt, meta);
+  const base = { ...next, journaled: true, text, readAt: null, ackAt: null };
   let outbox = false;
   let inbox = false;
   try {
-    appendRecord(receipt.source, { ...base, direction: 'outbox' });
+    appendRecord(next.source, { ...base, direction: 'outbox' });
     outbox = true;
-  } catch { /* PTY delivery remains successful; report this view independently */ }
+  } catch (error) { swallow('journal.outbox', error); }
   try {
-    appendRecord(receipt.target, { ...base, direction: 'inbox' });
+    appendRecord(next.target, { ...base, direction: 'inbox' });
     inbox = true;
-  } catch { /* never retry the PTY send */ }
-  return { ...receipt, journaled: outbox && inbox, journal: { outbox, inbox } };
+  } catch (error) { swallow('journal.inbox', error); }
+  return { ...next, journaled: outbox && inbox, journal: { outbox, inbox } };
 }
 
 export function journalFailed(
@@ -115,8 +129,9 @@ export function journalFailed(
   target: string,
   text: string,
   error: string,
+  meta?: MessageMeta,
 ): void {
-  const receipt: MessageReceipt = {
+  const receipt: MessageReceipt = withTaskId({
     messageId,
     source,
     target,
@@ -127,25 +142,26 @@ export function journalFailed(
     state: 'failed',
     core: { observed: false, turn: null, status: null, started: null },
     journaled: true,
-  };
+  }, meta);
   try {
     appendRecord(source, { ...receipt, direction: 'outbox', text, readAt: null, ackAt: null, error } as InboxRecord);
-  } catch { /* delivery error remains authoritative */ }
+  } catch (error) { swallow('journal.failed', error); }
 }
 
-/** One shared send path for agents, spawn/resume, health and limit notices. */
+/** One shared send path for agents, spawn/resume, limit and sibling-failure notices. */
 export async function deliverAgentMessage(
   client: Pick<CoreClientLike, 'send'>,
   source: string,
   target: string,
   text: string,
   messageId: string = randomUUID(),
+  meta?: MessageMeta,
 ): Promise<MessageReceipt> {
   try {
     const core = await client.send(target, text);
-    return journalDelivered(receiptForSend(messageId, source, target, core), text);
+    return journalDelivered(receiptForSend(messageId, source, target, core), text, meta);
   } catch (error) {
-    journalFailed(messageId, source, target, text, error instanceof Error ? error.message : String(error));
+    journalFailed(messageId, source, target, text, error instanceof Error ? error.message : String(error), meta);
     throw error;
   }
 }

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeToolActivity, registerActivity } from '../src/activity.ts';
-import { ACTIVITY_LABEL_KEY } from '../src/family-core.ts';
+import { ACTIVITY_LABEL_KEY, TOOL_ACTIVE_LABEL_KEY } from '../src/family-core.ts';
 import { noHerdrWarning, resolveLocale } from '../src/i18n.ts';
 import { fakeCore, fakePi, fire } from './test-utils.ts';
 
@@ -64,6 +64,10 @@ test('registerActivity publishes activity labels in order and clears on settled,
   await fire(pi, 'tool_execution_start', { toolCallId: 'a', toolName: 'read', args: { path: '/repo/package.json' } });
   await fire(pi, 'tool_execution_start', { toolCallId: 'b', toolName: 'bash', args: { command: 'npm test' } });
   await runtime.flush();
+  assert.deepEqual(writes.at(-2), {
+    [ACTIVITY_LABEL_KEY]: '正在读取 package.json',
+    [TOOL_ACTIVE_LABEL_KEY]: '1',
+  });
   assert.deepEqual(writes.at(-1), { [ACTIVITY_LABEL_KEY]: '正在运行 npm test' });
 
   await fire(pi, 'tool_execution_end', { toolCallId: 'b', toolName: 'bash', result: null, isError: false });
@@ -72,7 +76,10 @@ test('registerActivity publishes activity labels in order and clears on settled,
 
   await fire(pi, 'tool_execution_end', { toolCallId: 'a', toolName: 'read', result: null, isError: false });
   await runtime.flush();
-  assert.deepEqual(writes.at(-1), { [ACTIVITY_LABEL_KEY]: '正在思考' });
+  assert.deepEqual(writes.at(-1), {
+    [ACTIVITY_LABEL_KEY]: '正在思考',
+    [TOOL_ACTIVE_LABEL_KEY]: null,
+  });
 
   await fire(pi, 'ui_prompt_start', { kind: 'confirm', title: 'Run?' });
   await runtime.flush();
@@ -97,5 +104,5 @@ test('registerActivity publishes activity labels in order and clears on settled,
   assert.deepEqual(englishWrites.at(-1), { [ACTIVITY_LABEL_KEY]: 'thinking' });
   await fire(enPi, 'tool_execution_start', { toolCallId: 'c', toolName: 'edit', args: { path: '/repo/a.ts' } });
   await enRuntime.flush();
-  assert.deepEqual(englishWrites.at(-1), { [ACTIVITY_LABEL_KEY]: 'editing a.ts' });
+  assert.deepEqual(englishWrites.at(-1), { [ACTIVITY_LABEL_KEY]: 'editing a.ts', [TOOL_ACTIVE_LABEL_KEY]: '1' });
 });

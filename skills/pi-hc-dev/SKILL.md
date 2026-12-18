@@ -10,7 +10,7 @@ Read `AGENTS.md` and `README.md` before editing. Follow repository boundaries ra
 ## Workflow
 
 1. Inspect the relevant source, tests, and docs in full; check `git status` before editing.
-2. Make the smallest focused change. Keep `src/core-client.ts` as the only hc socket adapter; keep messages on hc `terminal.send` and transcripts on core `file.read` chunks.
+2. Make the smallest focused change. Keep `src/core-client.ts` as the only hc socket adapter; keep agent messages on hc `terminal.send` and transcripts on core `file.read` chunks (automatic parent notices and usage accounting use Pi host APIs on the parent's own session).
 3. Add or update a regression test in `test/*.test.ts` using `withCleanup`/`TempHome` and fake `CoreClientLike` where possible.
 4. Run:
 
@@ -23,7 +23,8 @@ npm run pack:check
 
 ## Key invariants
 
-- `send` receipt means hc pasted/submitted, never model-read. Inbox/ack JSONL is append-only; storage failure must never retry PTY send.
+- `send` receipt means hc pasted/submitted, never model-read. Inbox/ack JSONL is append-only; storage failure must never retry PTY send. Sender receipts/inbox records carry `taskId` when the sender is a delegated worker.
+- Automatic parent notices stay parent-side: dedupe/batch completion notices (persisted keys under `<agentRoot>/pi-hc/notices/`, reset on session lifecycle, one recovery pass on watch reconnect), never inject while the parent runs (flush on `agent_settled`), carry identity + `n/m` progress, remind once on stalled working children (thinking-scaled, 240s floor while `pihc.tool-active=1`) and never kill. Usage ledger mirrors the child's own usage with `pi.appendUsage({ kind: "subagent" })` and history-row watermarks so forks and restarts never double count; never count mirrored entries again as the parent's own usage. Parent footer = parent own + direct children own.
 - `hc_agents wait` uses native core `terminal.wait` and `messageWake`; never sleep or poll lists. Complete reports are read from inbox and acked.
 - Capacity (`pi-hc.maxActiveSubagents`, default 8) is a tree-wide **soft** advisory; root excluded. Never block spawn/resume/fork; return a warning and honor explicit root instructions.
 - Depth 2 is read-only (`read`, `grep`, `find`, `ls`, `hc_agents`) and cannot spawn or run renew/stop/rm. `maxTurns`/`maxSteps` notify once and never kill.
@@ -43,6 +44,8 @@ npm run pack:check
 - `src/index.ts` — composition/registration and session labels.
 - `src/subagent-tool.ts` / `src/agent-profiles.ts` — `hc_agent` spawn/resume/fork and profile scope.
 - `src/agents-tool.ts` / `src/family-core.ts` — `hc_agents` control, wait, stats, transcripts.
-- `src/message-journal.ts` / `src/agent-status.ts` / `src/agent-limits.ts` / `src/agent-capacity.ts` — delivery journal, stopReason/costs, soft limits, soft capacity.
+- `src/message-journal.ts` / `src/agent-status.ts` / `src/agent-limits.ts` / `src/agent-capacity.ts` — delivery journal (with sender `taskId`), stopReason/costs, soft limits, soft capacity.
+- `src/notice-batcher.ts` / `src/parent-notice-state.ts` / `src/parent-notices.ts` / `src/usage-ledger.ts` — batched/deduped parent notices, busy-parent gating, stalled reminders, and parent usage accounting. Keep transitions in the pure `parent-notice-state.ts` reducer (plain data/effects, no I/O or timers); `parent-notices.ts` is the runtime adapter.
 - `src/agents-widget.ts` — FleetView table widget and placement.
+- `src/swallow.ts` — bounded swallowed-error diagnostics (`PI_HC_TRACE`); use `swallow(tag, err)` at best-effort catch sites.
 - `test/host-compatibility.test.ts`, `test/extension-loading.test.ts` — Pi host/package contracts.

@@ -2,6 +2,30 @@
 
 pi shows the entries newer than your last seen version under "Extension Updates" after `pi update`.
 
+## [Unreleased]
+
+### Added
+
+- Parent-side automatic notices and usage ledger: every pi-hc session watches its direct children through the shared herdr-core children watch and injects notices into its own Pi session (`pi.sendMessage`, `customType: "pi-hc-notice"`) instead of typing into the parent PTY.
+  - Normal completion notices (`[silent_done]`) are batched (trailing 300ms debounce, 1s max wait), deduped by stable transition keys and never injected while the parent agent is running; they flush together on `agent_settled`. Attention notices (`error`, blocked dialog, `aborted`, `stalled`) bypass the debounce but still wait for a busy parent. Delivered keys persist under `<agentRoot>/pi-hc/notices/<agent>.jsonl` so parent restarts do not replay them; state also resets on `session_start`/`session_shutdown`, and a reconnect to the core watch runs one recovery pass that reconstructs transitions missed during the outage and reconciles child usage.
+  - Every notice and batch carries child identity (delegation `taskId`, pane address, session id/file) plus an `[pi-hc progress] n/m` child-progress line; `hc_agents send` receipts and inbox records now also carry the sender's `taskId`.
+  - One-shot `stalled` reminders fire when a working child shows no progress (activity/turn updates reset the timer) for 60s scaled by thinking level (medium ×2, high ×5, xhigh/max ×10). While a tool call is executing (`pihc.tool-active=1` published by the worker) the threshold has a 240s floor so long commands are not flagged early; reminders only notify and never interrupt or kill.
+  - On child settle, the parent mirrors the child's own per-model usage into the parent Pi session with `pi.appendUsage({ kind: "subagent" })`; a single `usageCounted` watermark on the delegation history row (session file, scan lines, cumulative per-model usage) prevents double counting across reconnects, re-settles and parent restarts, and mirrored `subagent` usage entries are excluded from own/tree usage scans. The parent footer therefore shows parent-own plus direct-children-own usage; grandchildren stay visible in the tree aggregate rather than the parent footer.
+
+### Changed
+
+- Automatic parent notices (error, blocked dialog, aborted, silent_done, stalled) are parent-side and delivered through Pi host message injection rather than child-side `terminal.send`; dialog kind/title and error text come from the child's OSC 7501 status, and `silent_done` suppression reads the parent's message journal inbox for an actual report from that child.
+- TUI widget now refreshes child membership from the shared herdr-core children watch (`events.subscribe { children_of }`) instead of polling `terminal.list` every 1.5 seconds; the timer only refreshes elapsed time and incremental session metrics, and `terminal.list` is a fallback while the watch stream is disconnected.
+- Session metric scans for fork sessions exclude entries timestamped before the session header creation time (copied parent history), so a forked child's own turns, steps, per-model usage and cost cover only post-fork work while context occupancy still reflects the full branch. `pihc.tool-active` is published alongside activity labels so the parent can distinguish active tools from idle spinning.
+- Parent notice transitions moved into a pure state machine (`src/parent-notice-state.ts`: plain snapshots → new state + effects + next stall deadline, no timers/fs/Pi events); `src/parent-notices.ts` is now a thin runtime adapter. Urgent progress snapshots reflect every transition in the current snapshot.
+- Code-rule pass: `ask_user_question` declares `promptSnippet`; typed-union narrowing in `hc_agent` uses a tagged result instead of `in`; inline `import()` type annotations and dynamic test imports were replaced with top-level imports; best-effort catch sites now record diagnostics through `src/swallow.ts` (making `PI_HC_TRACE=1` effective); tests that touch temp state use `withCleanup`/`TempHome`.
+
+### Fixed
+
+- Session label updates in `index.ts` now catch rejected core label writes instead of leaving unhandled promise rejections.
+- Forked child sessions no longer report copied parent history as their own usage/turns/steps, and the parent ledger no longer re-appends inherited usage (double counting the parent's footer after a fork).
+- `hc_agent spawn` no longer closes the shared `CoreWatch` used by the TUI widget and later spawns; readiness waits now use the watch's change notifications and fall back to short polling only while disconnected.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

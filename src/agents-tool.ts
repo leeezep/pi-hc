@@ -33,6 +33,7 @@ import {
 import { depthPolicy, type DepthPolicy } from './agent-policy.ts';
 import { configuredMaxActiveSubagents, observeCapacity } from './agent-capacity.ts';
 import { HC_AGENTS_OUTPUT_SCHEMA } from './output-schemas.ts';
+import { swallow } from './swallow.ts';
 
 type ToolParams = Record<string, unknown> | undefined;
 type AgentsResultData = Record<string, unknown>;
@@ -63,7 +64,8 @@ interface ReceiptDetails extends Record<string, unknown> {
 export interface AgentsToolDeps {
   client: CoreClientLike;
   env: CoreEnv;
-  onParentReport?: () => void;
+  /** Caller's own delegation task id, attached to outgoing messages as identity metadata. */
+  getOwnTaskId?: () => string | null;
   getDepthPolicy?: () => DepthPolicy;
   renewChild?: (
     terminal: TerminalInfo,
@@ -291,7 +293,7 @@ async function waitAgent(
 }
 
 export function registerAgentsTool(pi: Pick<ExtensionAPI, 'registerTool'> & { getSettings?: () => unknown }, deps: AgentsToolDeps): void {
-  const { client, env, onParentReport } = deps;
+  const { client, env } = deps;
   const policy = () => deps.getDepthPolicy?.() ?? depthPolicy({ depth: 0 });
   const assertControlAllowed = () => {
     if (policy().readOnly) throw new Error(`depth ${policy().depth} is read-only (maxDepth ${policy().maxDepth}); renew/stop/rm are disabled.`);
@@ -343,8 +345,15 @@ export function registerAgentsTool(pi: Pick<ExtensionAPI, 'registerTool'> & { ge
           const message = validateAgentMessage(rawParams?.message);
           const resolved = await resolveTarget(client, env, typeof rawParams?.target === 'string' ? rawParams.target.trim() : undefined);
           try {
-            const receipt = await deliverAgentMessage(client, env.terminalId, resolved.target, message);
-            if (resolved.family.parent?.address === resolved.target) onParentReport?.();
+            const ownTaskId = deps.getOwnTaskId?.() ?? null;
+            const receipt = await deliverAgentMessage(
+              client,
+              env.terminalId,
+              resolved.target,
+              message,
+              undefined,
+              ownTaskId ? { taskId: ownTaskId } : undefined,
+            );
             const details: ReceiptDetails = { action: 'send', target: resolved.target, sent: true, receipt };
             return {
               content: [{ type: 'text', text: `Sent message to ${resolved.target}; receipt ${receipt.messageId} (${receipt.state}, queued=${receipt.queued}).` }],
@@ -362,7 +371,7 @@ export function registerAgentsTool(pi: Pick<ExtensionAPI, 'registerTool'> & { ge
                   `[Automatic notice from the pi-hc extension] ${label} could not deliver a message to its sibling ${resolved.target}: ${detail}`,
                 ));
                 detail += ' Your parent has been told.';
-              } catch { /* best effort */ }
+              } catch (error) { swallow('agents-tool.parentNotice', error); }
             }
             return toolError(`Error: could not send message: ${detail}`);
           }

@@ -1,9 +1,9 @@
 /**
  * pi-hc extension entry point (lightweight local herdr integration).
  *
- * Keeps: hc core client, local agent family + `hc_agents` tool, hc PTY messaging, health notices,
- * chunked transcript reads, agent profiles, subagent spawn/resume, ask_user_question, and a
- * minimal TUI widget listing live direct subagents.
+ * Keeps: hc core client, local agent family + `hc_agents` tool, hc PTY messaging, parent notices
+ * and usage ledger, chunked transcript reads, agent profiles, subagent spawn/resume,
+ * ask_user_question, and a minimal TUI widget listing live direct subagents.
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,7 @@ import { registerAgentsWidget } from './agents-widget.ts';
 import {
   ASK_PARAMETERS,
   ASK_PROMPT_GUIDELINES,
+  ASK_PROMPT_SNIPPET,
   ASK_TOOL_DESCRIPTION,
   ASK_TOOL_NAME,
   hasAskUi,
@@ -37,22 +38,27 @@ import {
   type DelegationContext,
 } from './delegation-core.ts';
 import { agentLabels, CONTEXT_WINDOW_LABEL_KEY } from './family-core.ts';
-import { registerHealth } from './health.ts';
+import { readHistoryTree } from './history-store.ts';
 import { noHerdrWarning } from './i18n.ts';
 import { ASK_OUTPUT_SCHEMA } from './output-schemas.ts';
+import { registerParentNotices } from './parent-notices.ts';
+import { platformPaths } from './platform-paths.ts';
+import { swallow } from './swallow.ts';
 import { bareSessionId } from './session-utils.ts';
 import { registerSubagentTool } from './subagent-tool.ts';
 import {
   SESSION_FILE_LABEL_KEY,
   SESSION_ID_LABEL_KEY,
 } from './transcript-core.ts';
+import { createUsageLedger } from './usage-ledger.ts';
 import { readWorkerMarker, writeWorkerMarker } from './worker-marker.ts';
 
 export function resolveSessionFile(ctx: unknown): string | null {
   try {
     const sm = (ctx as { sessionManager?: { getSessionFile?: () => string | undefined } } | undefined)?.sessionManager;
     return sm?.getSessionFile?.() ?? process.env.PI_SESSION_FILE ?? null;
-  } catch {
+  } catch (error) {
+    swallow('index.resolveSessionFile', error);
     return process.env.PI_SESSION_FILE ?? null;
   }
 }
@@ -63,7 +69,7 @@ export function resolveSessionId(ctx: unknown, sessionFile: string | null): stri
     const sm = (ctx as { sessionManager?: { getSessionId?: () => string } } | undefined)?.sessionManager;
     const id = sm?.getSessionId?.();
     if (id) return bareSessionId(id);
-  } catch { /* fall through */ }
+  } catch (error) { swallow('index.resolveSessionId', error); }
   return bareSessionId(process.env.PI_SESSION_FILE ?? process.env.PI_SESSION_ID ?? '');
 }
 
@@ -83,7 +89,22 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   let delegation: DelegationContext | null = parseDelegationContext(process.env.PI_HC_DELEGATION);
 
   if (env) {
-    const health = registerHealth(pi, { client, env });
+    const getOwnTaskId = () => delegation?.taskId ?? null;
+    // Parent-side automatic notices and usage ledger apply wherever children can exist;
+    // depth-2 leaves are read-only and spawn nothing.
+    if (!currentPolicy.readOnly) {
+      const usageLedger = createUsageLedger({
+        pi,
+        client,
+        getParentSessionFile: () => sessionFile,
+      });
+      registerParentNotices(pi, {
+        client,
+        env,
+        readHistory: () => readHistoryTree(process.env.PI_CODING_AGENT_DIR || platformPaths.agentDataDir),
+        accountUsage: (terminal, meta) => usageLedger.account(terminal, meta),
+      });
+    }
     let subagentRuntime: ReturnType<typeof registerSubagentTool> | undefined;
     if (currentPolicy.canSpawn && !currentPolicy.readOnly) {
       subagentRuntime = registerSubagentTool(pi, {
@@ -98,7 +119,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     registerAgentsTool(pi, {
       client,
       env,
-      onParentReport: health.markParentReported,
+      getOwnTaskId,
       getDepthPolicy: () => currentPolicy,
       renewChild: (terminal, task, limits, toolCtx) => {
         if (!subagentRuntime) {
@@ -119,26 +140,31 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     }
   }
 
+  function updateSessionLabels(): void {
+    if (!env) return;
+    const contextWindow = contextWindowFromEnv();
+    void client.setLabels({
+      ...agentLabels(!isSubagent),
+      [CONTEXT_WINDOW_LABEL_KEY]: contextWindow !== null ? String(contextWindow) : null,
+      [SESSION_FILE_LABEL_KEY]: sessionFile,
+      [SESSION_ID_LABEL_KEY]: sessionId,
+    }).catch((error) => { swallow('index.setLabels', error); });
+  }
+
   pi.on('session_start', async (event, ctx) => {
     sessionFile = resolveSessionFile(ctx);
     sessionId = resolveSessionId(ctx, sessionFile);
     maxDepth = configuredMaxDepth(pi.getSettings());
     currentPolicy = depthPolicy(launchScope(), maxDepth);
     if (env) {
-      const contextWindow = contextWindowFromEnv();
-      void client.setLabels({
-        ...agentLabels(!isSubagent),
-        [CONTEXT_WINDOW_LABEL_KEY]: contextWindow !== null ? String(contextWindow) : null,
-        [SESSION_FILE_LABEL_KEY]: sessionFile,
-        [SESSION_ID_LABEL_KEY]: sessionId,
-      });
+      updateSessionLabels();
     } else if (!warnedMissingHerdr) {
       warnedMissingHerdr = true;
       try {
         const ui = (ctx as { ui?: { notify?: (message: string, level?: string) => void } } | undefined)?.ui;
         ui?.notify?.(noHerdrWarning(), 'warning');
-      } catch {
-        /* UI may be unavailable in non-interactive modes. */
+      } catch (error) {
+        swallow('index.noHerdrWarning', error);
       }
     }
     if (!isSubagent) return;
@@ -152,8 +178,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     if (delegation && !folded) {
       try {
         pi.appendEntry(DELEGATION_CUSTOM_TYPE, { version: 1, ...delegation, ts: Date.now() });
-      } catch {
-        /* Best effort; the marker already carries the identity. */
+      } catch (error) {
+        swallow('index.appendDelegationEntry', error);
       }
     }
     if (sessionFile) writeWorkerMarker(sessionFile, delegation ?? undefined);
@@ -163,15 +189,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   pi.on('session_tree', async (_event, ctx) => {
     sessionFile = resolveSessionFile(ctx);
     sessionId = resolveSessionId(ctx, sessionFile);
-    if (env) {
-      const contextWindow = contextWindowFromEnv();
-      void client.setLabels({
-        ...agentLabels(!isSubagent),
-        [CONTEXT_WINDOW_LABEL_KEY]: contextWindow !== null ? String(contextWindow) : null,
-        [SESSION_FILE_LABEL_KEY]: sessionFile,
-        [SESSION_ID_LABEL_KEY]: sessionId,
-      });
-    }
+    updateSessionLabels();
   });
 
   pi.on('before_agent_start', async (event) => {
@@ -188,6 +206,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     name: ASK_TOOL_NAME,
     label: 'Ask User',
     description: ASK_TOOL_DESCRIPTION,
+    promptSnippet: ASK_PROMPT_SNIPPET,
     promptGuidelines: ASK_PROMPT_GUIDELINES,
     parameters: ASK_PARAMETERS,
     outputSchema: ASK_OUTPUT_SCHEMA,
@@ -195,7 +214,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     async execute(_tc, params, signal, _upd, ctx) {
       const prepared = prepareAsk(params);
       if (!prepared.ok) return prepared.result;
-      const ui = ctx && typeof ctx === 'object' && 'ui' in ctx ? ctx.ui : undefined;
+      const ui = ctx && typeof ctx === 'object' ? (ctx as { ui?: unknown }).ui : undefined;
       if (!hasAskUi(ui)) return noUiResult();
       return await runAsk(prepared.spec, ui, signal instanceof AbortSignal ? signal : undefined);
     },

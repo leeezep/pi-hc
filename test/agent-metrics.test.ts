@@ -287,3 +287,120 @@ test('SessionMetricsReader validates headers, resets invalid state, and returns 
     /not a Pi session file/,
   );
 });
+
+test('metrics report own usage per model and ignore mirrored subagent usage entries', async () => {
+  const withCost = (entry: ReturnType<typeof assistantEntry>, cost: Record<string, number>) => {
+    const message = entry.message as Record<string, unknown>;
+    (message.usage as Record<string, unknown>).cost = cost;
+    return entryLine(entry);
+  };
+  const lines = [
+    entryLine(header('sess-usage')),
+    withCost(
+      assistantEntry('a1', null, { input: 100, output: 50, cacheRead: 1_000, provider: 'magpie', model: 'm1' }),
+      { input: 0.1, output: 0.2, cacheRead: 0.3, cacheWrite: 0, total: 0.6 },
+    ),
+    withCost(
+      assistantEntry('a2', 'a1', { input: 10, output: 5, provider: 'other', model: 'm2' }),
+      { input: 0.1, output: 0.2, cacheRead: 0, cacheWrite: 0, total: 0.3 },
+    ),
+    entryLine({
+      type: 'usage',
+      id: 'u1',
+      parentId: 'a2',
+      timestamp: '2026-12-17T07:06:00.000Z',
+      kind: 'subagent',
+      provider: 'magpie',
+      model: 'm1',
+      usage: {
+        input: 9_999, output: 9_999, cacheRead: 9_999, cacheWrite: 0, totalTokens: 29_997,
+        cost: { input: 9, output: 9, cacheRead: 9, cacheWrite: 0, total: 27 },
+      },
+    }),
+    entryLine({
+      type: 'usage',
+      id: 'u2',
+      parentId: 'u1',
+      timestamp: '2026-12-17T07:06:05.000Z',
+      kind: 'cache_warm',
+      provider: 'magpie',
+      model: 'm1',
+      usage: {
+        input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+        cost: { input: 0.001, output: 0.001, cacheRead: 0, cacheWrite: 0, total: 0.002 },
+      },
+    }),
+  ];
+  const { client } = fakeLines(lines);
+  const reader = new SessionMetricsReader(client);
+  const metrics = await reader.read({ sessionFile: '/sessions/usage.jsonl', sessionId: 'sess-usage', createdMs: null, turn: 0 });
+  assert.deepEqual(metrics.usage, { input: 111, output: 56, cacheRead: 1_000, cacheWrite: 0 }, 'subagent ledger entries are not counted as own usage');
+  assert.ok(Math.abs((metrics.cost ?? 0) - 0.902) < 1e-12, `cost ${metrics.cost}`);
+  assert.deepEqual(metrics.usageByModel, [
+    {
+      provider: 'magpie',
+      model: 'm1',
+      usage: {
+        input: 101, output: 51, cacheRead: 1_000, cacheWrite: 0, totalTokens: 1_152,
+        cost: { input: 0.101, output: 0.201, cacheRead: 0.3, cacheWrite: 0, total: 0.602 },
+      },
+    },
+    {
+      provider: 'other',
+      model: 'm2',
+      usage: {
+        input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
+        cost: { input: 0.1, output: 0.2, cacheRead: 0, cacheWrite: 0, total: 0.3 },
+      },
+    },
+  ].map((model) => {
+    for (const key of Object.keys(model.usage.cost) as Array<keyof typeof model.usage.cost>) {
+      model.usage.cost[key] = Math.round(model.usage.cost[key] * 1e9) / 1e9;
+    }
+    return model;
+  }));
+});
+
+test('fork sessions exclude inherited pre-header entries from own turns, steps and usage but keep context', async () => {
+  const forkHeader = {
+    type: 'session',
+    version: 3,
+    id: 'sess-fork',
+    timestamp: '2026-12-17T08:00:00.000Z',
+    cwd: '/repo',
+    parentSession: '/sessions/parent.jsonl',
+  };
+  const oldUser = { ...userEntry('u-old', null), timestamp: '2026-12-17T07:04:10.000Z' };
+  const oldAssistant = assistantEntry('a-old', 'u-old', {
+    input: 9_000, output: 9_000, model: 'm1', provider: 'magpie', toolCalls: 2,
+  });
+  oldAssistant.timestamp = '2026-12-17T07:05:00.000Z';
+  (oldAssistant.message.usage as Record<string, unknown>).cost = { input: 9, output: 9, cacheRead: 0, cacheWrite: 0, total: 18 };
+  const newUser = { ...userEntry('u-new', 'a-old'), timestamp: '2026-12-17T08:00:01.000Z' };
+  const newAssistant = assistantEntry('a-new', 'u-new', {
+    input: 100, output: 50, model: 'm1', provider: 'magpie', toolCalls: 1,
+  });
+  newAssistant.timestamp = '2026-12-17T08:00:02.000Z';
+  (newAssistant.message.usage as Record<string, unknown>).cost = { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 };
+  const lines = [
+    entryLine(forkHeader),
+    entryLine(oldUser),
+    entryLine(oldAssistant),
+    entryLine(newUser),
+    entryLine(newAssistant),
+  ];
+  const { client } = fakeLines(lines);
+  const reader = new SessionMetricsReader(client);
+  const metrics = await reader.read({ sessionFile: '/sessions/fork.jsonl', sessionId: 'sess-fork', createdMs: null, turn: 0 });
+  assert.equal(metrics.turns, 1, 'inherited user prompts are not this child\'s turns');
+  assert.equal(metrics.steps, 1, 'inherited tool calls are not this child\'s steps');
+  assert.deepEqual(metrics.usage, { input: 100, output: 50, cacheRead: 0, cacheWrite: 0 });
+  assert.ok(Math.abs((metrics.cost ?? 0) - 0.03) < 1e-12);
+  assert.equal(metrics.usageByModel?.length, 1);
+  assert.deepEqual(metrics.usageByModel?.[0]?.usage, {
+    input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150,
+    cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 },
+  });
+  assert.notEqual(metrics.contextTokens, null, 'inherited conversation still occupies context');
+  assert.equal(reader.scannedLines({ sessionFile: '/sessions/fork.jsonl', sessionId: 'sess-fork' }), 5);
+});

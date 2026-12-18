@@ -97,6 +97,7 @@ const receiptProps = () => ({
   messageId: Type.String(),
   source: Type.String(),
   target: Type.String(),
+  taskId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   accepted: Type.Boolean(),
   timestamp: Type.String(),
   delivered: Type.Boolean(),
