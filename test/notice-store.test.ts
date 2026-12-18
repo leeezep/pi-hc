@@ -1,7 +1,8 @@
 /** Persistent notice dedupe keys under `<agentRoot>/pi-hc/notices`. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createNoticeKeyStore, noticeKeyFile } from '../src/notice-store.ts';
 import { withCleanup } from './test-utils.ts';
 
@@ -27,7 +28,9 @@ test('notice key store appends, loads distinct keys and compacts to the newest w
   assert.equal(createdForRoot(root.path), file);
 
   // Unwritable locations never throw and simply keep dedupe in memory.
-  const blocked = createNoticeKeyStore('t1', { root: '/dev/null/not-a-dir' });
+  const blockedRoot = join(root.path, 'not-a-dir');
+  writeFileSync(blockedRoot, 'a file blocks mkdirSync on every platform');
+  const blocked = createNoticeKeyStore('t1', { root: blockedRoot });
   blocked.record(['x']);
   assert.deepEqual(blocked.load(), []);
 }));
