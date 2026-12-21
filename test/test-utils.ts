@@ -275,6 +275,7 @@ export function fakeCore(over: Partial<CoreClientLike> = {}): CoreClientLike {
     read: async () => ({ text: '', complete: true }),
     fileRead: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
     watchChildren: () => fakeWatch(),
+    waitForOutput: async () => ({ matched: false, reason: 'timeout' }),
     kill: noop,
     remove: noop,
     serverVersion: async () => '0.1.16',

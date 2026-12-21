@@ -3,6 +3,7 @@
  * `structuredContent`; codemode scripts receive `structuredContent` typed by these schemas.
  */
 import { Type } from 'typebox';
+import { SIGNAL_KEYS } from './terminal-core.ts';
 
 const nullableString = () => Type.Union([Type.String(), Type.Null()]);
 const nullableInteger = () => Type.Union([Type.Integer(), Type.Null()]);
@@ -378,3 +379,73 @@ export const ASK_OUTPUT_SCHEMA = Type.Object({
   cancelled: Type.Boolean(),
   error: Type.Optional(Type.String()),
 });
+
+const terminalSignalKey = () => Type.Union(SIGNAL_KEYS.map((key) => Type.Literal(key)));
+
+const terminalSessionSummary = () => Type.Object({
+  terminalId: Type.String(),
+  paneId: Type.String(),
+  cwd: Type.String(),
+  label: nullableString(),
+  status: Type.Union([Type.Literal('open'), Type.Literal('closed')]),
+  live: Type.Boolean(),
+  lastActivityAt: Type.Number(),
+});
+
+/** `hc_terminal` output; `action` distinguishes open/send/wait/read/signal/close/list. */
+export const HC_TERMINAL_OUTPUT_SCHEMA = Type.Union([
+  Type.Object({
+    action: Type.Literal('open'),
+    terminal_id: Type.String(),
+    pane_id: Type.String(),
+    status: coreStatus(),
+  }),
+  Type.Object({
+    action: Type.Literal('send'),
+    terminal_id: Type.String(),
+    exit_code: Type.Optional(nullableInteger()),
+    reason: Type.Optional(Type.String()),
+  }),
+  Type.Object({
+    action: Type.Literal('wait'),
+    terminal_id: Type.String(),
+    matched: Type.Boolean(),
+    pattern: Type.String(),
+    stale: Type.Optional(Type.Literal(true)),
+    reason: Type.Optional(Type.String()),
+    file: Type.Optional(Type.String()),
+    alreadyPresent: Type.Optional(Type.Boolean()),
+  }),
+  Type.Union([
+    Type.Object({
+      action: Type.Literal('read'),
+      mode: Type.Union([Type.Literal('none'), Type.Literal('append'), Type.Literal('reset')]),
+      hard_capped: Type.Optional(Type.Boolean()),
+      complete: Type.Boolean(),
+    }),
+    Type.Object({
+      action: Type.Literal('read'),
+      terminal_id: Type.String(),
+      error: Type.Literal('FULLSCREEN_TUI_DETECTED'),
+    }),
+  ]),
+  Type.Object({
+    action: Type.Literal('signal'),
+    terminal_id: Type.String(),
+    key: terminalSignalKey(),
+    outcome: Type.Optional(Type.Union([
+      Type.Literal('stopped'),
+      Type.Literal('exited'),
+      Type.Literal('still_working'),
+      Type.Literal('unknown'),
+    ])),
+  }),
+  Type.Object({
+    action: Type.Literal('close'),
+    terminal_id: Type.String(),
+  }),
+  Type.Object({
+    action: Type.Literal('list'),
+    terminals: Type.Array(terminalSessionSummary()),
+  }),
+]);

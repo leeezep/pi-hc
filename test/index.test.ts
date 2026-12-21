@@ -30,7 +30,7 @@ test('index outside a core terminal registers only ask_user_question and profile
   assert.equal(notices.length, 1, 'missing Herdr warning is emitted once per startup');
 }));
 
-test('index master and depth-1 workers register hc_agent; depth-2 leaves are read-only', withCleanup(async (cleanup) => {
+test('index master and depth-1 workers register hc_agent and hc_terminal; depth-2 leaves are read-only', withCleanup(async (cleanup) => {
   const env = cleanup.env();
   env.set('HC_TERMINAL_ID', 't0');
   env.set('HC_TERMINAL_SOCKET', '/tmp/pi-hc-no-such-core.sock');
@@ -47,8 +47,8 @@ test('index master and depth-1 workers register hc_agent; depth-2 leaves are rea
   };
   const master = fakePi();
   await index(master as never);
-  assert.deepEqual([...master.tools.keys()].sort(), ['ask_user_question', 'hc_agent', 'hc_agents']);
-  for (const name of ['ask_user_question', 'hc_agent', 'hc_agents']) {
+  assert.deepEqual([...master.tools.keys()].sort(), ['ask_user_question', 'hc_agent', 'hc_agents', 'hc_terminal']);
+  for (const name of ['ask_user_question', 'hc_agent', 'hc_agents', 'hc_terminal']) {
     assert.ok(master.tools.get(name)!.outputSchema, `${name} declares outputSchema`);
   }
   await fire(master, 'session_start', { reason: 'startup' }, ctx);
@@ -57,7 +57,7 @@ test('index master and depth-1 workers register hc_agent; depth-2 leaves are rea
   env.set('PI_HC_SUBAGENT', '1');
   const worker = fakePi();
   await index(worker as never);
-  assert.deepEqual([...worker.tools.keys()].sort(), ['ask_user_question', 'hc_agent', 'hc_agents']);
+  assert.deepEqual([...worker.tools.keys()].sort(), ['ask_user_question', 'hc_agent', 'hc_agents', 'hc_terminal']);
   await fire(worker, 'session_start', { reason: 'startup' }, ctx);
   await fire(worker, 'before_agent_start', {
     systemPromptOptions: { sections: {} },

@@ -93,6 +93,19 @@ test('an unreported or unknown status word decodes as unknown', async () => {
     });
 });
 
+test('waitForOutput: output → matched, check-in → timeout, a core refusal → unavailable', async () => {
+  const answers: Answer[] = [
+    { result: { terminal: 't2', ended: true, reason: 'output', turn: 0, children: [] } },
+    { result: { terminal: 't2', ended: false, reason: 'timeout', turn: 0, children: [] } },
+    { error: { kind: 'finished', message: 'over' } },
+  ];
+  await withCore(() => answers.shift()!, async (client) => {
+    assert.deepEqual(await client.waitForOutput('t2', 'READY', 1000), { matched: true });
+    assert.deepEqual(await client.waitForOutput('t2', 'READY', 1000), { matched: false, reason: 'timeout' });
+    assert.deepEqual(await client.waitForOutput('t2', 'READY', 1000), { matched: false, reason: 'unavailable' });
+  });
+});
+
 test('setLabels removes with an empty value and never throws; run defaults the parent to this terminal', async () => {
   await withCore((c) => (c.method === 'terminal.label' ? { error: { kind: 'not_found', message: 'gone' } } : { result: terminal() }),
     async (client, calls) => {
@@ -130,6 +143,7 @@ test('contract: every request pi-hc sends names a real method, known params, and
   await withCore((c) => {
     if (c.method === 'terminal.list') return { result: { terminals: [], hidden_finished: 0, machines: [] } };
     if (c.method === 'terminal.read') return { result: { text: '', complete: true, how: 'screen' } };
+    if (c.method === 'terminal.wait') return { result: { terminal: 't2', ended: true, reason: 'status', turn: 0, children: [], status: 'idle' } };
     if (c.method === 'file.read') return { result: { text: 'a\n', first: 1, last: 1, lines: 1 } };
     if (c.method === 'terminal.interrupt') return { result: { outcome: 'stopped', key: 'esc' } };
     if (c.method === 'server.status') return { result: { version: '0.1.16' } };
@@ -147,6 +161,7 @@ test('contract: every request pi-hc sends names a real method, known params, and
     await client.read('t2', { lines: 40 });
     const fileChunk = await client.fileRead('/tmp/session.jsonl', { offset: 2, limit: 5 });
     assert.deepEqual(fileChunk, { text: 'a\n', first: 1, last: 1, lines: 1 });
+    await client.waitForOutput('t2', 'x', 1000);
     await client.kill('t2');
     await client.remove('t2');
     await client.serverVersion();

@@ -1,9 +1,9 @@
 /**
  * pi-hc extension entry point (lightweight local herdr integration).
  *
- * Keeps: hc core client, local agent family + `hc_agents` tool, hc PTY messaging, parent notices
- * and usage ledger, chunked transcript reads, agent profiles, subagent spawn/resume,
- * ask_user_question, and a minimal TUI widget listing live direct subagents.
+ * Keeps: hc core client, local agent family + `hc_agents`/`hc_agent`/`hc_terminal` tools, hc PTY
+ * messaging, parent notices and usage ledger, chunked transcript reads, agent profiles, subagent
+ * spawn/resume/worktrees, ask_user_question, and a minimal TUI widget listing live direct subagents.
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +46,7 @@ import { platformPaths } from './platform-paths.ts';
 import { swallow } from './swallow.ts';
 import { bareSessionId } from './session-utils.ts';
 import { registerSubagentTool } from './subagent-tool.ts';
+import { registerTerminalTool } from './terminal-tool.ts';
 import {
   SESSION_FILE_LABEL_KEY,
   SESSION_ID_LABEL_KEY,
@@ -104,6 +105,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
         readHistory: () => readHistoryTree(process.env.PI_CODING_AGENT_DIR || platformPaths.agentDataDir),
         accountUsage: (terminal, meta) => usageLedger.account(terminal, meta),
       });
+    }
+    if (!currentPolicy.readOnly) {
+      registerTerminalTool(pi as never, { client, env });
     }
     let subagentRuntime: ReturnType<typeof registerSubagentTool> | undefined;
     if (currentPolicy.canSpawn && !currentPolicy.readOnly) {
