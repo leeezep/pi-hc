@@ -47,7 +47,7 @@ test('piHcAgentTools keeps hc_agents available in allowlist and modifier modes, 
   assert.deepEqual(piHcAgentTools(['+read', '-agents']), ['+read', '-hc_agents', '+hc_agent'], 'legacy exclusion normalizes');
 });
 
-test('selectProfileThinking validates a requested model suffix level against the profile and supports max', () => {
+test('selectProfileThinking validates a requested explicit level against the profile and supports max', () => {
   assert.equal(selectProfileThinking(undefined, undefined), null);
   assert.equal(selectProfileThinking(undefined, 'max'), 'max');
   assert.throws(() => selectProfileThinking(undefined, 'bogus'), /Supported levels/);

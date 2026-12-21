@@ -9,8 +9,8 @@ import { loadAgentDefinitions, parseAgentProfile } from '@johnnywu/pi-agent-prof
 import { AGENT_PROFILE_FLAG, planChildProfile } from '../src/agent-profiles.ts';
 import type { CoreClientLike, TerminalInfo } from '../src/core-client.ts';
 import { appendHistory, preferredHistoryFile, readHistory } from '../src/history-store.ts';
-import type { ResolvedWorktree, WorktreeManager, WorktreeRequest } from '../src/worktree.ts';
 import { registerSubagentTool } from '../src/subagent-tool.ts';
+import type { ResolvedWorktree, WorktreeManager, WorktreeRequest } from '../src/worktree.ts';
 import {
   SESSION_FILE_LABEL_KEY,
   SESSION_ID_LABEL_KEY,
@@ -66,10 +66,10 @@ test('subagent spawn: launches a core terminal with agent/task labels, waits for
     getSessionId: () => 'master-session-id',
     readinessTimeoutMs: 500,
   });
-  const result = await execute(pi, { action: 'spawn', description: 'fix bug', prompt: 'do the thing' }, {
+  const result = await execute(pi, { action: 'spawn', description: 'fix bug', prompt: 'do the thing', thinking: 'high' }, {
     cwd: repo,
     model: { provider: 'magpie', id: 'model-x' },
-    thinkingLevel: 'high',
+    thinkingLevel: 'low',
     sessionManager: { getSessionDir: () => join(home.path, 'sessions') },
   });
   assert.equal(runCalls.length, 1);
@@ -90,7 +90,7 @@ test('subagent spawn: launches a core terminal with agent/task labels, waits for
   assert.equal(result.details.paneId, 't2');
   assert.equal(result.details.slug, 'fix-bug');
   assertStructured(pi.tools.get('hc_agent')!, result);
-  assert.equal(run.argv![run.argv!.indexOf('--thinking') + 1], 'high', 'omitted thinking inherits the parent level');
+  assert.equal(run.argv![run.argv!.indexOf('--thinking') + 1], 'high', 'explicit thinking wins over the parent level');
   assert.equal(result.details.thinking, 'high');
   assert.match(result.content[0]!.text, /thinking high/);
   const history = readHistory(preferredHistoryFile(home.path, repo));
@@ -126,13 +126,13 @@ test('subagent spawn: contextWindow override is validated, passed via env, persi
   });
   for (const bad of [0, -1, 1.5, 'abc']) {
     await assert.rejects(
-      execute(pi, { action: 'spawn', description: 'bad ctx', prompt: 'p', contextWindow: bad }, { cwd: repo }),
+      execute(pi, { action: 'spawn', description: 'bad ctx', prompt: 'p', contextWindow: bad, thinking: 'medium' }, { cwd: repo }),
       /contextWindow` must be a positive integer/,
     );
   }
   assert.equal(runCalls.length, 0, 'invalid contextWindow never creates a terminal');
 
-  const result = await execute(pi, { action: 'spawn', description: 'ctx task', prompt: 'go', contextWindow: 200_000 }, {
+  const result = await execute(pi, { action: 'spawn', description: 'ctx task', prompt: 'go', contextWindow: 200_000, thinking: 'medium' }, {
     cwd: repo,
     sessionManager: { getSessionDir: () => join(home.path, 'sessions') },
   });
@@ -152,7 +152,7 @@ test('subagent spawn: contextWindow override is validated, passed via env, persi
   assert.equal(readHistory(preferredHistoryFile(home.path, repo)).at(-1)!.contextWindow, 200_000);
 });
 
-test('subagent spawn: model :level suffix is the only thinking override, validated, passed and restored on fresh resume', async (t) => {
+test('subagent spawn: thinking is required; model :level suffix must match; restored on fresh resume', async (t) => {
   const { home, repo, base } = setup(t);
   const missingSessionFile = join(repo, 'not-created.jsonl');
   const runCalls: Array<Parameters<CoreClientLike['run']>[0]> = [];
@@ -175,28 +175,64 @@ test('subagent spawn: model :level suffix is the only thinking override, validat
     readinessTimeoutMs: 500,
   });
   const tool = pi.tools.get('hc_agent')!;
-  const properties = (tool.parameters as { properties?: Record<string, unknown> }).properties ?? {};
-  assert.ok(properties.model, 'model remains the thinking override carrier');
-  assert.equal('thinking' in properties, false, 'thinking is not a separate tool parameter');
+  const properties = (tool.parameters as { properties?: Record<string, { description?: string }> }).properties ?? {};
+  assert.ok(properties.thinking, 'thinking is a first-class tool parameter');
   assert.equal('effort' in properties, false, 'effort is not a separate tool parameter');
+  const thinkingDescription = properties.thinking.description ?? '';
+  assert.match(thinkingDescription, /REQUIRED/i);
+  assert.match(thinkingDescription, /medium or high/i);
+  assert.match(thinkingDescription, /xhigh or max/i);
+  assert.match(thinkingDescription, /architecture design/i);
+  assert.match(thinkingDescription, /DeepSeek V4\.1.*high/i);
   const toolDescription = typeof tool.description === 'string' ? tool.description : '';
+  assert.match(toolDescription, /`thinking` is REQUIRED/i);
+  assert.match(toolDescription, /DeepSeek V4\.1 should use high/i);
+  assert.match(toolDescription, /xhigh or max only for very strong tasks/i);
   assert.match(toolDescription, /:level suffix/i);
   assert.match(toolDescription, /sibling workers/i);
   assert.match(toolDescription, /siblings cannot read each other/i);
   assert.match(toolDescription, /direct children.*state the route|state the route.*direct children/i);
-  assert.ok(tool.promptGuidelines?.some((line) => line.includes(':level suffix')));
+  assert.match(toolDescription, /git worktree/i);
+  assert.match(toolDescription, /worktree "create".*worktree "open"/i);
+  assert.match(tool.promptSnippet ?? '', /thinking is required/i);
+  assert.match(tool.promptSnippet ?? '', /worktree/i);
+  assert.match(tool.promptSnippet ?? '', /fork/i);
+  assert.ok(tool.promptGuidelines?.some((line) => /`thinking` is REQUIRED/.test(line) && /DeepSeek V4\.1/.test(line) && /architecture design/.test(line)));
+  assert.ok(tool.promptGuidelines?.some((line) => /model :level suffix/.test(line) && /must match thinking/.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /sibling workers/i.test(line) && /direct children/i.test(line)));
+  assert.ok(tool.promptGuidelines?.some((line) => /worktree "create"/.test(line) && /worktree "open"/.test(line) && /resume reuses/i.test(line)));
+  assert.ok(tool.promptGuidelines?.some((line) => /worktree_branch/.test(line) && /top-level arguments/i.test(line) && /thinking/.test(line)));
+  for (const key of ['worktree', 'worktree_branch', 'worktree_base', 'worktree_path']) {
+    const property = properties[key] as { description?: string } | undefined;
+    assert.ok(property?.description, `${key} input schema documents the worktree option`);
+  }
+  assert.match((properties.worktree as { description: string }).description, /Cannot be combined with cwd or tab/);
+  assert.match((properties.worktree as { description: string }).description, /not accepted by resume/);
+  assert.match((properties.worktree_path as { description: string }).description, /exactly one/);
 
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'bad suffix', prompt: 'p', model: ':ultra' }, { cwd: repo }),
+    execute(pi, { action: 'spawn', description: 'missing thinking', prompt: 'p', model: ':high' }, { cwd: repo }),
+    /`thinking` is required for hc_agent spawn\/fork.*DeepSeek V4\.1/s,
+  );
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'bad thinking', prompt: 'p', thinking: 'turbo' }, { cwd: repo }),
+    /Invalid thinking level "turbo"/,
+  );
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'bad suffix', prompt: 'p', thinking: 'high', model: ':ultra' }, { cwd: repo }),
     /Invalid thinking level "ultra"/,
   );
-  assert.equal(runCalls.length, 0, 'invalid model suffix never creates a terminal');
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'conflicting suffix', prompt: 'p', thinking: 'high', model: 'magpie/model-x:xhigh' }, { cwd: repo }),
+    /model suffix ":xhigh" conflicts with thinking "high"/,
+  );
+  assert.equal(runCalls.length, 0, 'invalid thinking never creates a terminal');
 
   const result = await execute(pi, {
     action: 'spawn',
     description: 'complex task',
     prompt: 'go',
+    thinking: 'xhigh',
     model: 'magpie/model-x:xhigh',
   }, {
     cwd: repo,
@@ -227,7 +263,7 @@ test('subagent spawn: model :level suffix is the only thinking override, validat
   assert.equal(history.at(-1)!.thinking, 'xhigh');
   assert.equal(history.at(-1)!.model, 'magpie/model-x');
 
-  await execute(pi, { action: 'spawn', description: 'bare suffix', prompt: 'go', model: ':minimal' }, {
+  await execute(pi, { action: 'spawn', description: 'bare suffix', prompt: 'go', thinking: 'minimal', model: ':minimal' }, {
     cwd: repo,
     model: { provider: 'magpie', id: 'parent-model' },
     thinkingLevel: 'high',
@@ -264,17 +300,17 @@ test('subagent spawn/resume enforce pi-hc.maxThinking from Pi settings', async (
   });
   pi.settings['pi-hc'] = { maxThinking: 'turbo' };
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'bad config', prompt: 'p', model: 'magpie/model-x:high' }, { cwd: repo }),
+    execute(pi, { action: 'spawn', description: 'bad config', prompt: 'p', thinking: 'high', model: 'magpie/model-x:high' }, { cwd: repo }),
     /Invalid pi-hc\.maxThinking/,
   );
   pi.settings['pi-hc'] = { maxThinking: 'high' };
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'over ceiling', prompt: 'p', model: 'magpie/model-x:xhigh' }, { cwd: repo }),
+    execute(pi, { action: 'spawn', description: 'over ceiling', prompt: 'p', thinking: 'xhigh', model: 'magpie/model-x:xhigh' }, { cwd: repo }),
     /exceeds configured maximum "high"/,
   );
   assert.equal(runCalls.length, 0, 'ceiling violations never create a terminal');
 
-  const allowed = await execute(pi, { action: 'spawn', description: 'at ceiling', prompt: 'go', model: 'magpie/model-x:high' }, {
+  const allowed = await execute(pi, { action: 'spawn', description: 'at ceiling', prompt: 'go', thinking: 'high', model: 'magpie/model-x:high' }, {
     cwd: repo,
     sessionManager: { getSessionDir: () => join(home.path, 'sessions') },
   });
@@ -314,19 +350,19 @@ test('subagent spawn: profile validation runs before any terminal side effect; p
   });
 
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', agent: 'missing' }, { cwd: repo }),
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', agent: 'missing', thinking: 'medium' }, { cwd: repo }),
     /unknown agent profile "missing"/,
   );
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', agent: 'reviewer', model: 'anthropic/claude-sonnet:max' }, { cwd: repo }),
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', agent: 'reviewer', thinking: 'max', model: 'anthropic/claude-sonnet:max' }, { cwd: repo }),
     /Thinking level "max" is not allowed for agent "reviewer"/,
   );
   assert.equal(runCalls.length, 0, 'failed validation never creates a terminal');
 
-  const result = await execute(pi, { action: 'spawn', description: 'review pr', prompt: 'review it', agent: 'reviewer' }, { cwd: repo });
+  const result = await execute(pi, { action: 'spawn', description: 'review pr', prompt: 'review it', agent: 'reviewer', thinking: 'medium' }, { cwd: repo });
   assert.equal(runCalls.length, 1);
   const argv = runCalls[0]!.argv!;
-  assert.equal(argv[argv.indexOf('--thinking') + 1], 'high', 'profile thinking default applies without a model suffix');
+  assert.equal(argv[argv.indexOf('--thinking') + 1], 'medium', 'explicit thinking overrides the profile default');
   const profileIndex = argv.indexOf(`--${AGENT_PROFILE_FLAG}`);
   assert.ok(profileIndex >= 0);
   const launch = JSON.parse(argv[profileIndex + 1]!) as { depth: number; filePath: string; digest: string };
@@ -344,13 +380,14 @@ test('subagent spawn: profile validation runs before any terminal side effect; p
     description: 'review pr 2',
     prompt: 'review it again',
     agent: 'reviewer',
-    model: 'anthropic/claude-sonnet:medium',
+    thinking: 'high',
+    model: 'anthropic/claude-sonnet:high',
   }, { cwd: repo });
   assert.equal(runCalls.length, 2);
   const overrideArgv = runCalls[1]!.argv!;
-  assert.equal(overrideArgv[overrideArgv.indexOf('--thinking') + 1], 'medium', 'model suffix overrides the profile thinking default');
+  assert.equal(overrideArgv[overrideArgv.indexOf('--thinking') + 1], 'high');
   assert.equal(overrideArgv[overrideArgv.indexOf('--model') + 1], 'claude-sonnet');
-  assert.equal(override.details.thinking, 'medium');
+  assert.equal(override.details.thinking, 'high');
 });
 
 test('subagent spawn: allowedAgents scope restricts the agent argument', async (t) => {
@@ -371,11 +408,11 @@ test('subagent spawn: allowedAgents scope restricts the agent argument', async (
     readinessTimeoutMs: 500,
   });
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', agent: 'reviewer' }, { cwd: repo }),
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', agent: 'reviewer', thinking: 'medium' }, { cwd: repo }),
     /choose an allowed agent: other/,
   );
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p' }, { cwd: repo }),
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium' }, { cwd: repo }),
     /choose an allowed agent: other/,
   );
   assert.equal(runCalls.length, 0);
@@ -401,7 +438,7 @@ test('subagent spawn: readiness failure or send failure retires the terminal and
     readinessTimeoutMs: 20,
   });
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'stuck', prompt: 'p' }, { cwd: repo }),
+    execute(pi, { action: 'spawn', description: 'stuck', prompt: 'p', thinking: 'medium' }, { cwd: repo }),
     /did not become ready within/,
   );
   assert.deepEqual(retired, ['kill:t2', 'remove:t2']);
@@ -512,8 +549,12 @@ test('subagent fork uses pi --fork with full-session lineage, limits, and no mes
     client, env: base, extPath: '/ext.ts', getSessionId: () => 'master', getSessionFile: () => source,
     readinessTimeoutMs: 500,
   });
+  await assert.rejects(
+    execute(pi, { action: 'fork', description: 'missing thinking', prompt: 'continue' }, { cwd: repo }),
+    /`thinking` is required for hc_agent spawn\/fork/,
+  );
   const result = await execute(pi, {
-    action: 'fork', description: 'forked investigation', prompt: 'continue', maxTurns: 4, maxSteps: 9,
+    action: 'fork', description: 'forked investigation', prompt: 'continue', thinking: 'medium', maxTurns: 4, maxSteps: 9,
   }, { cwd: repo });
   const argv = runs[0]!.argv!;
   assert.equal(argv[argv.indexOf('--fork') + 1], source);
@@ -527,7 +568,7 @@ test('subagent fork uses pi --fork with full-session lineage, limits, and no mes
   assertStructured(pi.tools.get('hc_agent')!, result);
   const rows = readHistory(preferredHistoryFile(home.path, repo));
   assert.equal(rows.at(-1)!.forkedFrom, source);
-  await assert.rejects(execute(pi, { action: 'fork', sessionFile: join(repo, 'missing.jsonl') }, { cwd: repo }), /existing Pi session file/);
+  await assert.rejects(execute(pi, { action: 'fork', description: 'x', prompt: 'p', thinking: 'medium', sessionFile: join(repo, 'missing.jsonl') }, { cwd: repo }), /existing Pi session file/);
 });
 
 test('subagent list and help return structured content matching outputSchema', async (t) => {
@@ -548,6 +589,10 @@ test('subagent list and help return structured content matching outputSchema', a
 
   const help = await execute(pi, { action: 'help' }, { cwd: repo });
   assert.match(help.content[0]!.text, /hc_agent manual/);
+  assert.match(help.content[0]!.text, /REQUIRED `thinking`/);
+  assert.match(help.content[0]!.text, /DeepSeek V4\.1 should use `high` only/);
+  assert.match(help.content[0]!.text, /worktree — spawn\/fork accept/);
+  assert.match(help.content[0]!.text, /resume.*reuses the recorded checkout/i);
   assertStructured(tool, help);
 });
 
@@ -572,7 +617,7 @@ test('subagent depth-2 rejects but soft tree capacity warns and still spawns', a
   registerSubagentTool(atCapacity as never, {
     client, env: base, extPath: '/ext.ts', getSessionId: () => 'master', readinessTimeoutMs: 500,
   });
-  const allowed = await execute(atCapacity, { action: 'spawn', description: 'x', prompt: 'x' }, { cwd: repo });
+  const allowed = await execute(atCapacity, { action: 'spawn', description: 'x', prompt: 'x', thinking: 'medium' }, { cwd: repo });
   assert.equal(runs, 1, 'soft capacity must never block an explicit spawn');
   const capacity = allowed.details.capacity as { soft: boolean; running: number; limit: number; exceeded: boolean; warning?: string };
   assert.equal(capacity.soft, true);
@@ -589,9 +634,11 @@ test('subagent depth-2 rejects but soft tree capacity warns and still spawns', a
     client, env: base, extPath: '/ext.ts', getSessionId: () => 'master',
     getAgentLaunch: () => ({ depth: 2, maxDepth: 2 }),
   });
-  await assert.rejects(execute(leaf, { action: 'spawn', description: 'x', prompt: 'x' }, { cwd: repo }), /cannot spawn beyond maxDepth/);
+  await assert.rejects(execute(leaf, { action: 'spawn', description: 'x', prompt: 'x', thinking: 'medium' }, { cwd: repo }), /cannot spawn beyond maxDepth/);
   assert.equal(runs, 1);
 });
+
+
 test('subagent spawn worktree create binds cwd and Herdr workspace; resume returns to it', async (t) => {
   const { home, repo, base } = setup(t);
   const sessionFile = join(repo, 'worktree-child.jsonl');
@@ -653,6 +700,7 @@ test('subagent spawn worktree create binds cwd and Herdr workspace; resume retur
     action: 'spawn',
     description: 'feature work',
     prompt: 'do work',
+    thinking: 'medium',
     worktree: 'create',
     worktree_branch: 'feature/x',
     worktree_base: 'main',
@@ -775,6 +823,7 @@ test('subagent spawn worktree open reuses the workspace showing that checkout', 
     action: 'spawn',
     description: 'open existing',
     prompt: 'work there',
+    thinking: 'medium',
     worktree: 'open',
     worktree_branch: 'feat/existing',
   }, { cwd: repo, sessionManager: { getSessionDir: () => join(repo, 'sessions') } });
@@ -835,30 +884,30 @@ test('subagent spawn worktree validates conflicts before git and rolls back fail
   });
   const ctx = { cwd: '/repo' };
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree: 'create', cwd: '/other' }, ctx),
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium', worktree: 'create', cwd: '/other' }, ctx),
     /`cwd` cannot be combined with `worktree`/,
   );
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree: 'create', tab: 'main' }, ctx),
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium', worktree: 'create', tab: 'main' }, ctx),
     /`tab` cannot be combined with `worktree`/,
   );
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree: 'delete' }, ctx),
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium', worktree: 'delete' }, ctx),
     /`worktree` must be "create" or "open"/,
   );
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree_path: '/wt' }, ctx),
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium', worktree_path: '/wt' }, ctx),
     /`worktree_path` requires `worktree: "create"` or `worktree: "open"`/,
   );
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree: 'open' }, ctx),
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium', worktree: 'open' }, ctx),
     /worktree "open" requires exactly one of `worktree_path` or `worktree_branch`/,
   );
   assert.equal(prepareCalls, 0, 'invalid worktree params never touch git');
   assert.equal(runCalls, 0);
 
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'will fail', prompt: 'p', worktree: 'create', worktree_branch: 'feat/fail' }, {
+    execute(pi, { action: 'spawn', description: 'will fail', prompt: 'p', thinking: 'medium', worktree: 'create', worktree_branch: 'feat/fail' }, {
       cwd: '/repo',
       sessionManager: { getSessionDir: () => join(repo, 'sessions') },
     }),
@@ -897,7 +946,7 @@ test('subagent spawn worktree returns prepare errors without spawning or rollbac
     worktreeManager: manager,
   });
   await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree: 'create' }, { cwd: repo }),
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium', worktree: 'create' }, { cwd: repo }),
     /not inside a git worktree/,
   );
   assert.equal(runCalls, 0);

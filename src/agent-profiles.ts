@@ -91,7 +91,7 @@ export async function readLaunchedAgent(filePath: string, digest: string | undef
   return parseAgentProfile(source, filePath);
 }
 
-/** Choose a profile's thinking level, including per-call `model:level` overrides (pi-hc includes `max`). */
+/** Choose a profile's thinking level, including explicit per-call overrides (pi-hc includes `max`). */
 export function selectProfileThinking(profile: AgentProfile | undefined, requested: unknown): ThinkingLevel | null {
   const raw = typeof requested === 'string' ? requested.trim() : '';
   if (raw) {

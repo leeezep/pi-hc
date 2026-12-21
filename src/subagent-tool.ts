@@ -46,6 +46,7 @@ import {
   isThinkingLevel,
   maxThinkingFromSettings,
   splitModelThinkingSuffix,
+  THINKING_LEVELS,
   type ThinkingLevel,
 } from './thinking.ts';
 import { toolError } from './tool-error.ts';
@@ -87,7 +88,7 @@ type ToolParams = Record<string, unknown> | undefined;
 
 const SUBAGENT_DESCRIPTION =
   'hc_agent (works with Herdr): delegate a self-contained task to a Pi worker in a herdr-core child terminal (separate context; a human can watch or talk to it in the Herdr app). '
-  + 'Actions: spawn | resume | fork | list | help. Optional model selects the worker model; append a :level suffix (off/minimal/low/medium/high/xhigh/max, e.g. provider/model:high or :high) to override the profile thinking default. Choose the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Optional contextWindow overrides the selected model\'s context window (tokens) for the child and its compaction/usage stats. The initial prompt and all replies go through hc PTY send; the worker reports back with hc_agents action send. '
+  + 'Actions: spawn | resume | fork | list | help. For spawn and fork, `thinking` is REQUIRED: always pass the worker reasoning level explicitly (off/minimal/low/medium/high/xhigh/max) as a top-level argument; never omit it or rely on the parent or profile default. Use low only for simple recon, lookups, or mechanical work; medium or high for ordinary delegated execution and focused review (for example DeepSeek V4.1 should use high only); use xhigh or max only for very strong tasks that need architecture design, planning, or research/learning. Optional model selects the worker model; a legacy :level suffix is accepted only when it matches the required thinking value. Optional contextWindow overrides the selected model\'s context window (tokens) for the child and its compaction/usage stats. The initial prompt and all replies go through hc PTY send; the worker reports back with hc_agents action send. '
   + 'Spawn/fork can also create or open a git worktree of the current repo and bind the worker cwd to that checkout (placed in its Herdr workspace): pass worktree "create" with optional worktree_branch/worktree_base/worktree_path, or worktree "open" with exactly one of worktree_branch/worktree_path. '
   + 'Use hc_agents action read/list/stop/rm/renew to supervise children. Workers can coordinate with sibling workers via hc_agents action list + hc_agents action send, but siblings cannot read each other\'s transcripts with hc_agents action read. You (the master) decide whether the task needs a sibling\'s direct children; if so, state the route in the worker prompt because those workers are outside the child\'s family view. '
   + 'Active-subagent capacity is a soft advisory (default 8 live descendants in the top-level root tree; the root does not consume a slot). Exceeding it never blocks spawn/resume/fork: the tool returns a warning so the agent can inform the user and decide whether to continue; an explicit user request at the root to create more workers must still be honored.';
@@ -96,7 +97,7 @@ const SUBAGENT_MANUAL = [
   '',
   'Works with Herdr: spawn runs the worker in a herdr-core child terminal and the Herdr app lists it under this agent (or in the requested tab); status is reported through hc/OSC 7501, and messages use hc terminal.send.',
   '',
-  'spawn — starts a Pi worker in a child terminal (parent = this terminal). `prompt` is the complete task; `description` labels the terminal (pihc.task) and the TUI widget. Optional `agent` selects a Markdown profile from ~/.pi/agent/agents or .pi/agents (fields: name, description, models, thinking, thinkingLevels, tools, skills, allowedAgents, maxDepth, systemPrompt, debug). Optional `cwd` targets an existing directory; default is this session cwd. `tab` places the child in a named app tab (`main` = your tab); omit it to keep it as a sub-agent row under your agent. Optional `model` selects the worker model; append `:off`…`:max` (`provider/model:high` or `:high`) to override the profile `thinking` default for this call. Choose the profile/model/level by task shape: low for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Without a suffix, the profile `thinking` default applies, else your current model/thinking. `pi-hc.maxThinking` in Pi settings caps the effective thinking level and rejects launches above it. Optional `contextWindow` (positive integer tokens) overrides the child model\'s context window for compaction and usage stats. Model, thinking and contextWindow are persisted in history and restored on resume.',
+  'spawn — starts a Pi worker in a child terminal (parent = this terminal). `prompt` is the complete task; `description` labels the terminal (pihc.task) and the TUI widget. REQUIRED `thinking` selects the worker reasoning level explicitly (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`) and must be passed top-level on spawn/fork; there is no parent/profile fallback. Use low only for simple recon, lookups, or mechanical work; medium or high for ordinary delegated execution and focused review; xhigh or max only for very strong tasks that need architecture design, planning, or research/learning. For example, DeepSeek V4.1 should use `high` only — do not default to `max`. Optional `agent` selects a Markdown profile from ~/.pi/agent/agents or .pi/agents (fields: name, description, models, thinking, thinkingLevels, tools, skills, allowedAgents, maxDepth, systemPrompt, debug). Optional `cwd` targets an existing directory; default is this session cwd. `tab` places the child in a named app tab (`main` = your tab); omit it to keep it as a sub-agent row under your agent. Optional `model` selects the worker model; a legacy `:off`…`:max` suffix (`provider/model:high` or `:high`) is accepted only when it matches `thinking`. `pi-hc.maxThinking` in Pi settings caps the effective thinking level and rejects launches above it. Optional `contextWindow` (positive integer tokens) overrides the child model\'s context window for compaction and usage stats. Model, thinking and contextWindow are persisted in history and restored on resume.',
   '',
   'worktree — spawn/fork accept `worktree: "create"` or `"open"`. "create" checks out `worktree_branch` (new branch from `worktree_base`/HEAD, default `pihc/<task>-<id>`) at `worktree_path` (default `<herdr app worktrees.directory>/<repo>/<branch>`, falling back to `~/.herdr/worktrees`) and binds the worker cwd there. "open" attaches to an existing checkout of this repo by `worktree_branch` or `worktree_path`. The worker is placed in its own Herdr workspace (or a new tab in the workspace already showing the opened checkout). `cwd` and `tab` cannot be combined with `worktree`; `resume` reuses the recorded checkout and Herdr space.',
   '',
@@ -326,16 +327,25 @@ export function registerSubagentTool(
       if (rawTab) return toolError('Error: `tab` cannot be combined with `worktree`; the worker is placed in its Herdr worktree workspace.');
     }
     let masterModel: string | null = null;
-    let masterThinking: ThinkingLevel | null = null;
     if (toolCtx && typeof toolCtx === 'object') {
       const model = 'model' in toolCtx ? toolCtx.model : null;
       if (model && typeof model === 'object' && 'id' in model && typeof model.id === 'string' && model.id) {
         const provider = 'provider' in model && typeof model.provider === 'string' ? model.provider : '';
         masterModel = provider ? `${provider}/${model.id}` : model.id;
       }
-      const level = 'thinkingLevel' in toolCtx ? toolCtx.thinkingLevel : null;
-      if (isThinkingLevel(level)) masterThinking = level;
     }
+    const rawThinkingParam = typeof params.thinking === 'string' ? params.thinking.trim() : '';
+    if (!rawThinkingParam) {
+      return toolError(
+        'Error: `thinking` is required for hc_agent spawn/fork. Pass an explicit top-level level: '
+        + 'low only for simple recon/lookups/mechanical work; medium or high for ordinary delegated execution and focused review '
+        + '(DeepSeek V4.1: high only); xhigh or max only for very strong architecture design, planning, or research/learning tasks.',
+      );
+    }
+    if (!isThinkingLevel(rawThinkingParam)) {
+      return toolError(`Error: Invalid thinking level "${rawThinkingParam}". Supported levels: ${THINKING_LEVELS.join(', ')}.`);
+    }
+    const requestedThinking: ThinkingLevel = rawThinkingParam;
     const rawAgent = typeof params.agent === 'string' ? params.agent.trim() : '';
     let fallbackMaxDepth: number;
     let maxActive: number;
@@ -389,9 +399,15 @@ export function registerSubagentTool(
         return toolError(`Error: ${(error as Error).message}`);
       }
     }
+    if (suffixThinking && suffixThinking !== requestedThinking) {
+      return toolError(
+        `Error: model suffix ":${suffixThinking}" conflicts with thinking "${requestedThinking}"; `
+        + 'omit the model suffix or use the same level as `thinking`.',
+      );
+    }
     let profileThinking: ThinkingLevel | null = null;
     try {
-      profileThinking = selectProfileThinking(profile, suffixThinking);
+      profileThinking = selectProfileThinking(profile, requestedThinking);
     } catch (error) {
       return toolError(`Error: ${(error as Error).message}`);
     }
@@ -415,7 +431,7 @@ export function registerSubagentTool(
       return toolError(`Error: ${(error as Error).message}`);
     }
     const model = profileModel ?? explicitModel ?? masterModel;
-    const thinking = profileThinking ?? masterThinking;
+    const thinking = profileThinking ?? requestedThinking;
     try {
       assertThinkingWithinCeiling(thinking, maxThinking);
     } catch (error) {
@@ -843,16 +859,16 @@ export function registerSubagentTool(
     name: 'hc_agent',
     label: 'HC Agent',
     description: SUBAGENT_DESCRIPTION,
-    promptSnippet: 'hc_agent (Herdr): spawn a Pi worker in a herdr-core terminal (optionally in a git worktree), resume or fork it, or list live children',
+    promptSnippet: 'hc_agent (Herdr): spawn a Pi worker in a herdr-core terminal (optionally in a git worktree; thinking is required), resume or fork it, or list live children',
     outputSchema: HC_AGENT_OUTPUT_SCHEMA,
     promptGuidelines: [
       'Use hc_agent (the pi-hc tool that works with Herdr) spawn for self-contained work whose result matters or can run in parallel; the worker does not see this conversation, so put paths, acceptance criteria, test commands and the desired report shape into prompt.',
       'The worker receives your prompt through hc terminal.send and reports back with hc_agents action send; inspect stalled children with hc_agents action read and manage them with hc_agents send/stop/rm/renew.',
       'Workers can discover and message sibling workers with hc_agents action list + hc_agents action send (siblings cannot read each other\'s transcripts with hc_agents action read). Decide from the user task whether a worker should involve a sibling\'s direct children; if needed, state the coordination route in the worker prompt because they are outside its family view.',
-      'Pass description, prompt, cwd, tab, agent, model, contextWindow and worktree/worktree_branch/worktree_base/worktree_path as top-level arguments, not inside a parameters object.',
+      'Pass description, prompt, thinking, cwd, tab, agent, model, contextWindow and worktree/worktree_branch/worktree_base/worktree_path as top-level arguments, not inside a parameters object.',
       'For isolated branch work use hc_agent worktree "create" (with optional worktree_branch, worktree_base, worktree_path) or worktree "open" (exactly one of worktree_branch or worktree_path). Do not combine worktree with cwd or tab: the checkout becomes the worker cwd and its Herdr workspace; resume reuses the recorded checkout without a worktree argument.',
-      'Pick the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong profiles/models for ambiguous design, product or planning work.',
-      'Override thinking for one spawn with a model :level suffix (e.g. "provider/model:high" or ":high"); it wins over the profile thinking default. pi-hc.maxThinking caps the effective level before launch.',
+      '`thinking` is REQUIRED on every hc_agent spawn/fork and must be a top-level argument: choose it explicitly from off/minimal/low/medium/high/xhigh/max; never omit it or rely on the profile or parent default. Use low only for simple recon/lookups/mechanical work, medium or high for ordinary delegated execution and focused review (DeepSeek V4.1: high only), and xhigh or max only for very strong tasks that need architecture design, planning, or research/learning.',
+      'Pass thinking explicitly (for example thinking "medium" or "high"); a model :level suffix is only a compatibility duplicate and must match thinking. pi-hc.maxThinking caps the effective level before launch.',
       'Use contextWindow (positive integer tokens) to give a child a different context budget from its selected model; it is persisted and restored on resume.',
       'Capacity is a soft tree-wide advisory (default 8 live descendants below the top-level root; the root is not counted). When spawn/resume/fork returns a capacity warning, tell the user and decide whether continuing is appropriate; never refuse an explicit user instruction to create more workers.',
       'Codemode scripts can call hc_agent directly and receive action-tagged structuredContent; batch independent spawns with Promise.allSettled and coordinate children with hc_agents.',
@@ -877,7 +893,10 @@ export function registerSubagentTool(
       worktree_base: Type.Optional(Type.String({ description: '[worktree create] Base commit-ish for a new branch (default HEAD); only valid with create' })),
       worktree_path: Type.Optional(Type.String({ description: '[worktree create] Optional destination path (default: Herdr worktrees directory/<repo>/<branch>); [worktree open] existing checkout path; open requires exactly one of worktree_path or worktree_branch' })),
       tab: Type.Optional(Type.String({ description: '[spawn/fork] Optional app tab name ("main" = your tab); omit for no pane; cannot be combined with worktree' })),
-      model: Type.Optional(Type.String({ description: '[spawn] Optional model id; defaults to this session\'s model or the profile model. Append a :level suffix (off/minimal/low/medium/high/xhigh/max) such as provider/model:high or :high to override the profile thinking default for this call.' })),
+      model: Type.Optional(Type.String({ description: '[spawn/fork] Optional model id; defaults to this session\'s model or the profile model. A legacy :level suffix (off/minimal/low/medium/high/xhigh/max) is accepted only when it matches the required thinking parameter.' })),
+      thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((level) => Type.Literal(level)), {
+        description: '[spawn/fork] REQUIRED. Explicit worker thinking level; do not rely on the profile or parent default. Use low only for simple recon, lookups, or mechanical work; medium or high for ordinary delegated execution and focused review (DeepSeek V4.1: high only); xhigh or max only for very strong tasks that need architecture design, planning, or research/learning.',
+      })),
       contextWindow: Type.Optional(Type.Integer({
         minimum: 1,
         description: '[spawn/fork] Optional context window override in tokens for this hc_agent worker (persisted for resume)',
