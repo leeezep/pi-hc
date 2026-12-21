@@ -168,6 +168,8 @@ export interface SpawnPlacement {
   desiredTab?: string | null;
   description?: string;
   labels?: Record<string, string>;
+  /** Explicit Herdr workspace/tab (worktree agent): overrides the parent's placement labels. */
+  herdr?: { space: string; tab: string };
 }
 
 export interface SpawnedWorker {
@@ -195,14 +197,21 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
     envOver: Record<string, string>,
     argv: readonly string[],
   ): Promise<SpawnedWorker> {
-    const plan = planTabPlacement({ desiredTab: placement.desiredTab });
-    const placementLabels = plan.tabName ? await client.placementLabels() : {};
+    const plan = placement.herdr
+      ? { tabName: '', tabId: null }
+      : planTabPlacement({ desiredTab: placement.desiredTab });
+    const basePlacementLabels = placement.herdr
+      ? { 'herdr.space': placement.herdr.space, 'herdr.tab': placement.herdr.tab }
+      : plan.tabName ? await client.placementLabels() : {};
+    const placementLabels = plan.tabId
+      ? { ...basePlacementLabels, 'herdr.tab': plan.tabId }
+      : basePlacementLabels;
     const params: Omit<RunOptions, 'name'> = {
       argv: [...argv],
       cwd,
       env: childEnvironment(process.env, envOver),
       labels: {
-        ...(plan.tabId ? { ...placementLabels, 'herdr.tab': plan.tabId } : placementLabels),
+        ...placementLabels,
         [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
         ...(placement.labels ?? {}),
         ...(placement.description ? { [TASK_LABEL_KEY]: taskLabel(placement.description) } : {}),

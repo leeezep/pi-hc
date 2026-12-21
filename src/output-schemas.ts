@@ -194,6 +194,17 @@ const readBaseProps = () => ({
   hint: Type.Optional(Type.String()),
 });
 
+const worktreeInfo = () => Type.Object({
+  mode: Type.Union([Type.Literal('create'), Type.Literal('open')]),
+  path: Type.String(),
+  branch: nullableString(),
+  base: nullableString(),
+  created: Type.Boolean(),
+  repo_root: Type.String(),
+  space: Type.String(),
+  tab: Type.String(),
+});
+
 /** `hc_agents` output; `action` distinguishes the result variant. */
 export const HC_AGENTS_OUTPUT_SCHEMA = Type.Union([
   Type.Object({
@@ -274,6 +285,7 @@ export const HC_AGENTS_OUTPUT_SCHEMA = Type.Union([
     depth: Type.Optional(Type.Integer()),
     readOnly: Type.Optional(Type.Boolean()),
     capacity: Type.Optional(reservationCapacity()),
+    worktree: Type.Optional(worktreeInfo()),
     receipt: Type.Optional(receipt()),
     previousPaneId: Type.Optional(Type.String()),
     renewed: Type.Optional(Type.Literal(true)),
@@ -327,6 +339,7 @@ const spawnCommonProps = () => ({
   readOnly: Type.Boolean(),
   receipt: receipt(),
   capacity: reservationCapacity(),
+  worktree: Type.Optional(worktreeInfo()),
 });
 
 /** `hc_agent` output; `action` distinguishes spawn/resume/fork/list/help. */
@@ -356,6 +369,7 @@ export const HC_AGENT_OUTPUT_SCHEMA = Type.Union([
     depth: Type.Optional(Type.Integer()),
     readOnly: Type.Optional(Type.Boolean()),
     capacity: Type.Optional(reservationCapacity()),
+    worktree: Type.Optional(worktreeInfo()),
   }),
   Type.Object({
     action: Type.Literal('list'),

@@ -9,6 +9,7 @@ import { loadAgentDefinitions, parseAgentProfile } from '@johnnywu/pi-agent-prof
 import { AGENT_PROFILE_FLAG, planChildProfile } from '../src/agent-profiles.ts';
 import type { CoreClientLike, TerminalInfo } from '../src/core-client.ts';
 import { appendHistory, preferredHistoryFile, readHistory } from '../src/history-store.ts';
+import type { ResolvedWorktree, WorktreeManager, WorktreeRequest } from '../src/worktree.ts';
 import { registerSubagentTool } from '../src/subagent-tool.ts';
 import {
   SESSION_FILE_LABEL_KEY,
@@ -590,4 +591,315 @@ test('subagent depth-2 rejects but soft tree capacity warns and still spawns', a
   });
   await assert.rejects(execute(leaf, { action: 'spawn', description: 'x', prompt: 'x' }, { cwd: repo }), /cannot spawn beyond maxDepth/);
   assert.equal(runs, 1);
+});
+test('subagent spawn worktree create binds cwd and Herdr workspace; resume returns to it', async (t) => {
+  const { home, repo, base } = setup(t);
+  const sessionFile = join(repo, 'worktree-child.jsonl');
+  writeFileSync(sessionFile, '{}\n');
+  const worktreePath = '/worktrees/repo/feature-x';
+  const prepared: ResolvedWorktree = {
+    mode: 'create',
+    path: worktreePath,
+    branch: 'feature/x',
+    base: 'main',
+    created: true,
+    newBranch: true,
+    repoRoot: '/repo',
+  };
+  const prepareCalls: Array<{ cwd: string; request: WorktreeRequest }> = [];
+  const rollbackCalls: ResolvedWorktree[] = [];
+  const manager: WorktreeManager = {
+    prepare: async (cwd, request) => {
+      prepareCalls.push({ cwd, request });
+      return { ok: true, worktree: prepared };
+    },
+    rollback: async (worktree) => {
+      rollbackCalls.push(worktree);
+      return { ok: true };
+    },
+  };
+  const runs: Array<Parameters<CoreClientLike['run']>[0]> = [];
+  const sends: Array<{ target: string; text: string }> = [];
+  let current = terminalInfo({ id: 't2', parent: 't0', labels: {} });
+  const client = fakeCore({
+    run: async (opts) => {
+      runs.push(opts);
+      current = terminalInfo({ id: 't2', parent: 't0', labels: { ...opts.labels } });
+      return current;
+    },
+    getTerminal: async () => fakeChild(current.labels, sessionFile),
+    listTerminals: async () => [],
+    send: async (target, text) => {
+      sends.push({ target, text });
+      return { turn: 1, status: 'submitted', started: true };
+    },
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  registerSubagentTool(pi as never, {
+    client,
+    env: base,
+    extPath: '/ext.ts',
+    getSessionId: () => 'master-id',
+    getSessionFile: () => join(repo, 'master.jsonl'),
+    readinessTimeoutMs: 500,
+    worktreeManager: manager,
+  });
+  const ctx = {
+    cwd: '/repo',
+    sessionManager: { getSessionDir: () => join(home.path, 'sessions') },
+  };
+  const result = await execute(pi, {
+    action: 'spawn',
+    description: 'feature work',
+    prompt: 'do work',
+    worktree: 'create',
+    worktree_branch: 'feature/x',
+    worktree_base: 'main',
+  }, ctx);
+  assert.equal(prepareCalls.length, 1);
+  assert.equal(prepareCalls[0]!.cwd, '/repo');
+  assert.equal(prepareCalls[0]!.request.mode, 'create');
+  assert.equal(prepareCalls[0]!.request.branch, 'feature/x');
+  assert.equal(prepareCalls[0]!.request.base, 'main');
+  assert.equal(prepareCalls[0]!.request.path, null);
+  assert.equal(prepareCalls[0]!.request.description, 'feature work');
+  assert.equal(prepareCalls[0]!.request.taskId, result.details.taskId);
+  assert.equal(runs.length, 1);
+  const run = runs[0]!;
+  assert.equal(run.cwd, worktreePath, 'worker cwd is bound to the checkout');
+  assert.ok(run.argv!.includes('-a'), 'a worktree checkout is trusted project-local for launch');
+  const space = run.labels!['herdr.space']!;
+  const tab = run.labels!['herdr.tab']!;
+  assert.match(space, /^sp[0-9a-f]{32}$/);
+  assert.match(tab, /^tb[0-9a-f]{32}$/);
+  assert.notEqual(space, 'sp0', 'worktree agent does not inherit the parent workspace');
+  assert.equal(run.labels!['pihc.task'], 'feature work');
+  const expectedWorktree = {
+    mode: 'create',
+    path: worktreePath,
+    branch: 'feature/x',
+    base: 'main',
+    created: true,
+    repo_root: '/repo',
+    space,
+    tab,
+  };
+  assert.deepEqual(result.details.worktree, expectedWorktree);
+  assert.match(result.content[0]!.text, /worktree created: \/worktrees\/repo\/feature-x \(branch feature\/x\)/);
+  assert.match(result.content[0]!.text, new RegExp(`Herdr space ${space} tab ${tab}`));
+  assertStructured(pi.tools.get('hc_agent')!, result);
+  assert.deepEqual(sends, [{ target: 't2', text: 'do work' }]);
+  const rows = readHistory(preferredHistoryFile(home.path, worktreePath));
+  assert.equal(rows.at(-1)!.cwd, worktreePath);
+  assert.deepEqual(rows.at(-1)!.worktree, {
+    mode: 'create',
+    path: worktreePath,
+    branch: 'feature/x',
+    base: 'main',
+    repoRoot: '/repo',
+    space,
+    tab,
+  });
+
+  // Resume keeps the checkout and returns to the recorded Herdr workspace with a fresh tab.
+  const resumed = await execute(pi, { action: 'resume', taskId: result.details.taskId }, ctx);
+  assert.equal(runs.length, 2);
+  assert.equal(runs[1]!.cwd, worktreePath);
+  assert.ok(runs[1]!.argv!.includes('-a'), 'resume keeps worktree trust');
+  assert.equal(runs[1]!.labels!['herdr.space'], space);
+  assert.match(runs[1]!.labels!['herdr.tab']!, /^tb[0-9a-f]{32}$/);
+  assert.notEqual(runs[1]!.labels!['herdr.tab'], tab, 'resume opens a fresh tab in the recorded workspace');
+  assert.deepEqual(resumed.details.worktree, {
+    ...expectedWorktree,
+    created: false,
+    tab: runs[1]!.labels!['herdr.tab'],
+  });
+  assertStructured(pi.tools.get('hc_agent')!, resumed);
+  assert.equal(readHistory(preferredHistoryFile(home.path, worktreePath)).at(-1)!.worktree!.tab, runs[1]!.labels!['herdr.tab']);
+
+  await assert.rejects(
+    execute(pi, { action: 'resume', taskId: result.details.taskId, worktree: 'open', worktree_path: worktreePath }, ctx),
+    /only supported with action spawn or fork/,
+  );
+  assert.equal(runs.length, 2, 'invalid resume options never spawn a terminal');
+  assert.equal(rollbackCalls.length, 0, 'successful spawns never roll back the worktree');
+});
+
+test('subagent spawn worktree open reuses the workspace showing that checkout', async (t) => {
+  const { repo, base } = setup(t);
+  const worktreePath = '/worktrees/repo/existing';
+  const prepareCalls: WorktreeRequest[] = [];
+  const manager: WorktreeManager = {
+    prepare: async (_cwd, request) => {
+      prepareCalls.push(request);
+      return {
+        ok: true,
+        worktree: {
+          mode: 'open',
+          path: worktreePath,
+          branch: 'feat/existing',
+          base: null,
+          created: false,
+          newBranch: false,
+          repoRoot: '/repo',
+        },
+      };
+    },
+    rollback: async () => ({ ok: true }),
+  };
+  const runs: Array<Parameters<CoreClientLike['run']>[0]> = [];
+  const client = fakeCore({
+    listTerminals: async () => [
+      terminalInfo({ id: 't9', state: 'live', cwd: worktreePath, labels: { 'herdr.space': 'sp-existing' } }),
+      terminalInfo({ id: 't10', state: 'finished', cwd: worktreePath, labels: { 'herdr.space': 'sp-finished' } }),
+    ],
+    run: async (opts) => {
+      runs.push(opts);
+      return terminalInfo({ id: 't2', parent: 't0', labels: { ...opts.labels } });
+    },
+    getTerminal: async () => fakeChild({}, join(repo, 'existing-child.jsonl')),
+    send: async () => ({ turn: 1, status: 'submitted', started: true }),
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  registerSubagentTool(pi as never, {
+    client,
+    env: base,
+    extPath: '/ext.ts',
+    getSessionId: () => 'master-id',
+    readinessTimeoutMs: 500,
+    worktreeManager: manager,
+  });
+  const result = await execute(pi, {
+    action: 'spawn',
+    description: 'open existing',
+    prompt: 'work there',
+    worktree: 'open',
+    worktree_branch: 'feat/existing',
+  }, { cwd: repo, sessionManager: { getSessionDir: () => join(repo, 'sessions') } });
+  assert.equal(prepareCalls.length, 1);
+  assert.equal(prepareCalls[0]!.mode, 'open');
+  assert.equal(prepareCalls[0]!.branch, 'feat/existing');
+  assert.equal(prepareCalls[0]!.path, null);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0]!.cwd, worktreePath);
+  assert.ok(runs[0]!.argv!.includes('-a'), 'an opened worktree checkout is trusted project-local');
+  assert.equal(runs[0]!.labels!['herdr.space'], 'sp-existing', 'reuses the workspace already showing the checkout');
+  assert.match(runs[0]!.labels!['herdr.tab']!, /^tb[0-9a-f]{32}$/);
+  assert.equal(result.details.worktree && (result.details.worktree as Record<string, unknown>).created, false);
+  assert.equal(result.details.worktree && (result.details.worktree as Record<string, unknown>).space, 'sp-existing');
+  assert.match(result.content[0]!.text, /worktree opened: \/worktrees\/repo\/existing \(branch feat\/existing\)/);
+  assertStructured(pi.tools.get('hc_agent')!, result);
+});
+
+test('subagent spawn worktree validates conflicts before git and rolls back failed creates', async (t) => {
+  const { home, repo, base } = setup(t);
+  const prepared: ResolvedWorktree = {
+    mode: 'create',
+    path: '/worktrees/repo/fail',
+    branch: 'feat/fail',
+    base: null,
+    created: true,
+    newBranch: true,
+    repoRoot: '/repo',
+  };
+  let prepareCalls = 0;
+  const rollbackCalls: ResolvedWorktree[] = [];
+  const manager: WorktreeManager = {
+    prepare: async () => {
+      prepareCalls += 1;
+      return { ok: true, worktree: prepared };
+    },
+    rollback: async (worktree) => {
+      rollbackCalls.push(worktree);
+      return { ok: true };
+    },
+  };
+  let runCalls = 0;
+  const client = fakeCore({
+    run: async () => {
+      runCalls += 1;
+      throw new Error('run failed');
+    },
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  registerSubagentTool(pi as never, {
+    client,
+    env: base,
+    extPath: '/ext.ts',
+    getSessionId: () => 'master-id',
+    readinessTimeoutMs: 50,
+    worktreeManager: manager,
+  });
+  const ctx = { cwd: '/repo' };
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree: 'create', cwd: '/other' }, ctx),
+    /`cwd` cannot be combined with `worktree`/,
+  );
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree: 'create', tab: 'main' }, ctx),
+    /`tab` cannot be combined with `worktree`/,
+  );
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree: 'delete' }, ctx),
+    /`worktree` must be "create" or "open"/,
+  );
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree_path: '/wt' }, ctx),
+    /`worktree_path` requires `worktree: "create"` or `worktree: "open"`/,
+  );
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree: 'open' }, ctx),
+    /worktree "open" requires exactly one of `worktree_path` or `worktree_branch`/,
+  );
+  assert.equal(prepareCalls, 0, 'invalid worktree params never touch git');
+  assert.equal(runCalls, 0);
+
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'will fail', prompt: 'p', worktree: 'create', worktree_branch: 'feat/fail' }, {
+      cwd: '/repo',
+      sessionManager: { getSessionDir: () => join(repo, 'sessions') },
+    }),
+    /failed to spawn hc_agent "will fail": run failed/,
+  );
+  assert.equal(prepareCalls, 1);
+  assert.equal(runCalls, 1);
+  assert.deepEqual(rollbackCalls, [prepared], 'a failed spawn removes the worktree it created');
+  assert.equal(readHistory(preferredHistoryFile(home.path, '/repo')).length, 0, 'failed spawn writes no history');
+  assert.equal(readHistory(preferredHistoryFile(home.path, prepared.path)).length, 0);
+});
+
+test('subagent spawn worktree returns prepare errors without spawning or rollback', async (t) => {
+  const { repo, base } = setup(t);
+  let rollbackCalls = 0;
+  let runCalls = 0;
+  const manager: WorktreeManager = {
+    prepare: async () => ({ ok: false, error: 'not inside a git worktree (fatal: not a git repository)' }),
+    rollback: async () => {
+      rollbackCalls += 1;
+      return { ok: true };
+    },
+  };
+  const client = fakeCore({
+    run: async () => {
+      runCalls += 1;
+      return terminalInfo({ id: 't2', parent: 't0', labels: {} });
+    },
+  });
+  const pi = fakePi();
+  registerSubagentTool(pi as never, {
+    client,
+    env: base,
+    extPath: '/ext.ts',
+    getSessionId: () => 'master-id',
+    worktreeManager: manager,
+  });
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', worktree: 'create' }, { cwd: repo }),
+    /not inside a git worktree/,
+  );
+  assert.equal(runCalls, 0);
+  assert.equal(rollbackCalls, 0);
 });

@@ -29,6 +29,7 @@ import {
   preferredHistoryFile,
   readHistoryTree,
   type HistoryEntry,
+  type HistoryWorktree,
 } from './history-store.ts';
 import { platformPaths } from './platform-paths.ts';
 import { bareSessionId } from './session-utils.ts';
@@ -72,12 +73,22 @@ import {
 } from './transcript-core.ts';
 import { HC_AGENT_OUTPUT_SCHEMA } from './output-schemas.ts';
 import { swallow } from './swallow.ts';
+import {
+  createWorktreeManager,
+  freshHerdrId,
+  parseWorktreeParams,
+  planWorktreePlacement,
+  type ResolvedWorktree,
+  type WorktreeManager,
+  type WorktreePlacement,
+} from './worktree.ts';
 
 type ToolParams = Record<string, unknown> | undefined;
 
 const SUBAGENT_DESCRIPTION =
   'hc_agent (works with Herdr): delegate a self-contained task to a Pi worker in a herdr-core child terminal (separate context; a human can watch or talk to it in the Herdr app). '
   + 'Actions: spawn | resume | fork | list | help. Optional model selects the worker model; append a :level suffix (off/minimal/low/medium/high/xhigh/max, e.g. provider/model:high or :high) to override the profile thinking default. Choose the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Optional contextWindow overrides the selected model\'s context window (tokens) for the child and its compaction/usage stats. The initial prompt and all replies go through hc PTY send; the worker reports back with hc_agents action send. '
+  + 'Spawn/fork can also create or open a git worktree of the current repo and bind the worker cwd to that checkout (placed in its Herdr workspace): pass worktree "create" with optional worktree_branch/worktree_base/worktree_path, or worktree "open" with exactly one of worktree_branch/worktree_path. '
   + 'Use hc_agents action read/list/stop/rm/renew to supervise children. Workers can coordinate with sibling workers via hc_agents action list + hc_agents action send, but siblings cannot read each other\'s transcripts with hc_agents action read. You (the master) decide whether the task needs a sibling\'s direct children; if so, state the route in the worker prompt because those workers are outside the child\'s family view. '
   + 'Active-subagent capacity is a soft advisory (default 8 live descendants in the top-level root tree; the root does not consume a slot). Exceeding it never blocks spawn/resume/fork: the tool returns a warning so the agent can inform the user and decide whether to continue; an explicit user request at the root to create more workers must still be honored.';
 const SUBAGENT_MANUAL = [
@@ -86,6 +97,8 @@ const SUBAGENT_MANUAL = [
   'Works with Herdr: spawn runs the worker in a herdr-core child terminal and the Herdr app lists it under this agent (or in the requested tab); status is reported through hc/OSC 7501, and messages use hc terminal.send.',
   '',
   'spawn — starts a Pi worker in a child terminal (parent = this terminal). `prompt` is the complete task; `description` labels the terminal (pihc.task) and the TUI widget. Optional `agent` selects a Markdown profile from ~/.pi/agent/agents or .pi/agents (fields: name, description, models, thinking, thinkingLevels, tools, skills, allowedAgents, maxDepth, systemPrompt, debug). Optional `cwd` targets an existing directory; default is this session cwd. `tab` places the child in a named app tab (`main` = your tab); omit it to keep it as a sub-agent row under your agent. Optional `model` selects the worker model; append `:off`…`:max` (`provider/model:high` or `:high`) to override the profile `thinking` default for this call. Choose the profile/model/level by task shape: low for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong models for ambiguous design, product or planning work. Without a suffix, the profile `thinking` default applies, else your current model/thinking. `pi-hc.maxThinking` in Pi settings caps the effective thinking level and rejects launches above it. Optional `contextWindow` (positive integer tokens) overrides the child model\'s context window for compaction and usage stats. Model, thinking and contextWindow are persisted in history and restored on resume.',
+  '',
+  'worktree — spawn/fork accept `worktree: "create"` or `"open"`. "create" checks out `worktree_branch` (new branch from `worktree_base`/HEAD, default `pihc/<task>-<id>`) at `worktree_path` (default `<herdr app worktrees.directory>/<repo>/<branch>`, falling back to `~/.herdr/worktrees`) and binds the worker cwd there. "open" attaches to an existing checkout of this repo by `worktree_branch` or `worktree_path`. The worker is placed in its own Herdr workspace (or a new tab in the workspace already showing the opened checkout). `cwd` and `tab` cannot be combined with `worktree`; `resume` reuses the recorded checkout and Herdr space.',
   '',
   'The tool returns once the prompt has been typed into the child through hc terminal.send. The worker receives it as a <hc from="..."> message. Instruct it (or let the delegation section tell it) to send its final report with hc_agents action send; the parent also receives automatic pi-hc notices for child errors, blocked dialogs, aborts, silent completions and stalls (core blocked/error/exit notes may also arrive in terminal input). Read a child with hc_agents action read; send follow-ups with hc_agents action send; interrupt/kill/remove with hc_agents action stop/rm; restart it with hc_agents action renew.',
   '',
@@ -176,6 +189,7 @@ function historyRow(opts: {
   maxSteps?: number | null;
   forkedFrom?: string | null;
   forkedFromTaskId?: string | null;
+  worktree?: HistoryWorktree;
 }): HistoryEntry {
   return {
     taskId: opts.taskId,
@@ -197,6 +211,7 @@ function historyRow(opts: {
     ...(opts.maxSteps ? { maxSteps: opts.maxSteps } : {}),
     ...(opts.forkedFrom ? { forkedFrom: opts.forkedFrom } : {}),
     ...(opts.forkedFromTaskId ? { forkedFromTaskId: opts.forkedFromTaskId } : {}),
+    ...(opts.worktree ? { worktree: opts.worktree } : {}),
     status: opts.status ?? 'running',
     outcome: opts.outcome ?? null,
     createdAt: opts.createdAt,
@@ -215,6 +230,8 @@ export interface SubagentToolDeps {
   getAgentLaunch?: () => AgentScope | undefined;
   /** Readiness wait override for tests. */
   readinessTimeoutMs?: number;
+  /** Git worktree manager override for tests. */
+  worktreeManager?: WorktreeManager;
 }
 
 export interface RenewedChildResult {
@@ -232,11 +249,40 @@ export interface SubagentToolRuntime {
   ): Promise<RenewedChildResult>;
 }
 
+function recordedWorktree(entry: HistoryEntry): HistoryWorktree | null {
+  const wt = entry.worktree;
+  if (!wt || typeof wt !== 'object') return null;
+  if (wt.mode !== 'create' && wt.mode !== 'open') return null;
+  if (typeof wt.path !== 'string' || !wt.path || wt.path !== entry.cwd) return null;
+  if (typeof wt.repoRoot !== 'string' || !wt.repoRoot) return null;
+  if (typeof wt.space !== 'string' || !wt.space) return null;
+  if (typeof wt.tab !== 'string' || !wt.tab) return null;
+  if (typeof wt.branch !== 'string' && wt.branch !== null) return null;
+  if (typeof wt.branch === 'string' && !wt.branch) return null;
+  if (typeof wt.base !== 'string' && wt.base !== null) return null;
+  if (typeof wt.base === 'string' && !wt.base) return null;
+  return wt;
+}
+
+function worktreeDetails(worktree: HistoryWorktree, created: boolean) {
+  return {
+    mode: worktree.mode,
+    path: worktree.path,
+    branch: worktree.branch,
+    base: worktree.base,
+    created,
+    repo_root: worktree.repoRoot,
+    space: worktree.space,
+    tab: worktree.tab,
+  };
+}
+
 export function registerSubagentTool(
   pi: Pick<ExtensionAPI, 'registerTool'> & { getSettings?: () => unknown },
   deps: SubagentToolDeps,
 ): SubagentToolRuntime {
   const { client, env } = deps;
+  const worktrees: WorktreeManager = deps.worktreeManager ?? createWorktreeManager();
   const spawner: Spawner = createSpawner({
     client,
     env,
@@ -270,6 +316,15 @@ export function registerSubagentTool(
     }
     const masterCwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
     const taskId = randomUUID();
+    const worktreeParsed = parseWorktreeParams(params, { description, taskId });
+    if (!worktreeParsed.ok) return toolError(`Error: ${worktreeParsed.error}`);
+    const worktreeRequest = worktreeParsed.request;
+    if (worktreeRequest) {
+      const rawCwd = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : null;
+      if (rawCwd) return toolError('Error: `cwd` cannot be combined with `worktree`; the worktree checkout becomes the worker cwd.');
+      const rawTab = typeof params.tab === 'string' && params.tab.trim() ? params.tab.trim() : null;
+      if (rawTab) return toolError('Error: `tab` cannot be combined with `worktree`; the worker is placed in its Herdr worktree workspace.');
+    }
     let masterModel: string | null = null;
     let masterThinking: ThinkingLevel | null = null;
     if (toolCtx && typeof toolCtx === 'object') {
@@ -368,7 +423,17 @@ export function registerSubagentTool(
     }
     const cwdParam = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : null;
     let cwd = masterCwd;
-    if (cwdParam) {
+    let resolvedWorktree: ResolvedWorktree | null = null;
+    let worktreePlacement: WorktreePlacement | null = null;
+    if (worktreeRequest) {
+      const prepared = await worktrees.prepare(masterCwd, worktreeRequest);
+      if (!prepared.ok || !prepared.worktree) {
+        return toolError(`Error: ${prepared.error ?? 'failed to prepare worktree'}`);
+      }
+      resolvedWorktree = prepared.worktree;
+      cwd = prepared.worktree.path;
+      worktreePlacement = await planWorktreePlacement(client, prepared.worktree);
+    } else if (cwdParam) {
       cwd = pathResolve(masterCwd, cwdParam);
       try {
         if (!(await stat(cwd)).isDirectory()) throw new Error('not a directory');
@@ -376,35 +441,51 @@ export function registerSubagentTool(
         return toolError(`Error: \`cwd\` is not an existing directory: ${cwdParam}`);
       }
     }
-    const approve = isPathUnder(cwd, masterCwd);
-    const tab = typeof params.tab === 'string' ? params.tab : null;
-    const parentSessionDir = (toolCtx as { sessionManager?: { getSessionDir?: () => string | undefined } } | undefined)
-      ?.sessionManager?.getSessionDir?.() ?? '';
-    const sessionDir = childSessionDir(parentSessionDir, masterCwd, cwd);
-    const forkFile = typeof params._forkFile === 'string' ? params._forkFile : null;
-    const argv = [...buildLaunchParts({ nodePath: process.execPath, cliPath: process.argv[1] ?? '', extPath: deps.extPath }, {
-      model,
-      thinking,
-      approve,
-      sessionDir,
-      ...(forkFile ? { forkFile } : {}),
-    }), ...profileArgs];
-    const delegation = {
-      parentPaneId: env.terminalId,
-      parentSessionId: bareSessionId(deps.getSessionId()),
-      taskId,
-      description,
-    };
-    const history = readHistoryTree(dirname(defaultAgentSessionsDir()));
-    const takenSlugs = new Set(history.map((row) => row.slug ?? '').filter(Boolean));
-    const slug = allocateSubSlug(description, taskId, takenSlugs);
     let paneId = '';
     let reservation: CapacityReservation | undefined;
     try {
+      // The worktree is a checkout of the same repo selected explicitly by the caller, so
+      // it is project-local for Pi's trust flag just like a cwd inside the master workspace.
+      const approve = worktreeRequest !== null || isPathUnder(cwd, masterCwd);
+      const tab = typeof params.tab === 'string' ? params.tab : null;
+      const parentSessionDir = (toolCtx as { sessionManager?: { getSessionDir?: () => string | undefined } } | undefined)
+        ?.sessionManager?.getSessionDir?.() ?? '';
+      const sessionDir = childSessionDir(parentSessionDir, masterCwd, cwd);
+      const forkFile = typeof params._forkFile === 'string' ? params._forkFile : null;
+      const argv = [...buildLaunchParts({ nodePath: process.execPath, cliPath: process.argv[1] ?? '', extPath: deps.extPath }, {
+        model,
+        thinking,
+        approve,
+        sessionDir,
+        ...(forkFile ? { forkFile } : {}),
+      }), ...profileArgs];
+      const delegation = {
+        parentPaneId: env.terminalId,
+        parentSessionId: bareSessionId(deps.getSessionId()),
+        taskId,
+        description,
+      };
+      const history = readHistoryTree(dirname(defaultAgentSessionsDir()));
+      const takenSlugs = new Set(history.map((row) => row.slug ?? '').filter(Boolean));
+      const slug = allocateSubSlug(description, taskId, takenSlugs);
+      const historyWorktree: HistoryWorktree | null = resolvedWorktree && worktreePlacement
+        ? {
+          mode: resolvedWorktree.mode,
+          path: resolvedWorktree.path,
+          branch: resolvedWorktree.branch,
+          base: resolvedWorktree.base,
+          repoRoot: resolvedWorktree.repoRoot,
+          space: worktreePlacement.space,
+          tab: worktreePlacement.tab,
+        }
+        : null;
+      const outputWorktree = historyWorktree ? worktreeDetails(historyWorktree, resolvedWorktree?.created === true) : null;
       reservation = await reserveCapacity(client, env.terminalId, maxActive, taskId);
       const spawned = await spawner.spawnWorker(
         {
-          desiredTab: tab,
+          ...(worktreePlacement
+            ? { herdr: { space: worktreePlacement.space, tab: worktreePlacement.tab } }
+            : { desiredTab: tab }),
           description,
           labels: {
             [DEPTH_LABEL_KEY]: String(agentProfile?.depth ?? scope.depth + 1),
@@ -438,6 +519,7 @@ export function registerSubagentTool(
         sessionFile,
         launchCommand: [...argv],
         ...(agentProfile ? { agentProfile } : {}),
+        ...(historyWorktree ? { worktree: historyWorktree } : {}),
         contextWindow,
         model,
         thinking,
@@ -455,6 +537,9 @@ export function registerSubagentTool(
         ...(contextWindow !== null ? [`contextWindow ${contextWindow} tokens (override)`] : []),
         ...(maxTurns !== null ? [`maxTurns ${maxTurns} (one-time notice; no kill)`] : []),
         ...(maxSteps !== null ? [`maxSteps ${maxSteps} (one-time notice; no kill)`] : []),
+        ...(worktreePlacement && resolvedWorktree
+          ? [`worktree ${resolvedWorktree.mode === 'create' ? 'created' : 'opened'}: ${resolvedWorktree.path}${resolvedWorktree.branch ? ` (branch ${resolvedWorktree.branch})` : ''} · Herdr space ${worktreePlacement.space} tab ${worktreePlacement.tab}`]
+          : []),
         ...(forkFile ? [`forked from ${forkFile}`] : []),
         ...(reservation.warning ? [`[pi-hc soft capacity] ${reservation.warning}`] : []),
       ];
@@ -465,6 +550,7 @@ export function registerSubagentTool(
         readOnly: depthPolicy(agentProfile).readOnly,
         receipt,
         ...(forkFile ? { forkedFrom: forkFile } : {}),
+        ...(outputWorktree ? { worktree: outputWorktree } : {}),
         capacity: capacityDetails(reservation),
       };
       return {
@@ -474,7 +560,15 @@ export function registerSubagentTool(
       };
     } catch (error) {
       if (paneId) await cleanupPane(paneId);
-      return toolError(`Error: failed to spawn hc_agent "${description}": ${(error as Error).message}`);
+      let rollbackNote = '';
+      if (resolvedWorktree?.created) {
+        const rolledBack = await worktrees.rollback(resolvedWorktree);
+        if (!rolledBack.ok) {
+          swallow('subagent-tool.worktreeRollback', new Error(rolledBack.error ?? 'worktree rollback failed'));
+          rollbackNote = ` (worktree rollback failed: ${rolledBack.error ?? 'unknown error'})`;
+        }
+      }
+      return toolError(`Error: failed to spawn hc_agent "${description}": ${(error as Error).message}${rollbackNote}`);
     } finally {
       reservation?.release();
     }
@@ -482,6 +576,11 @@ export function registerSubagentTool(
 
   async function executeResume(params: Record<string, unknown>, toolCtx: unknown) {
     if (!client.available) return toolError('Error: hc_agent requires pi to run inside a herdr-core terminal.');
+    const worktreeParsed = parseWorktreeParams(params, { description: '', taskId: '' });
+    if (!worktreeParsed.ok) return toolError(`Error: ${worktreeParsed.error}`);
+    if (worktreeParsed.request) {
+      return toolError('Error: `worktree` is only supported with action spawn or fork; resume uses the task checkout.');
+    }
     let maxThinking: ThinkingLevel | null = null;
     let maxActive = DEFAULT_MAX_ACTIVE_SUBAGENTS;
     try {
@@ -502,6 +601,7 @@ export function registerSubagentTool(
     if (latest.sessionFile && bareSessionId(latest.sessionFile) === bareSessionId(deps.getSessionId())) {
       return toolError('Error: this task is attributed to the master\'s own session; spawn a fresh hc_agent worker instead.');
     }
+    const historyWorktree = recordedWorktree(latest);
     const existing = await spawner.findExistingPane(latest.sessionFile);
     if (existing && existing.paneId !== env.terminalId) {
       const details: Record<string, unknown> = {
@@ -510,6 +610,7 @@ export function registerSubagentTool(
         paneId: existing.paneId,
         taskId,
         slug: latest.slug ?? null,
+        ...(historyWorktree ? { worktree: worktreeDetails(historyWorktree, false) } : {}),
       };
       return {
         content: [{ type: 'text', text: `resumed subagent ${subRef({ paneId: existing.paneId, slug: latest.slug })} from task ${taskId} (reused existing pane; pi still running there).` }],
@@ -553,7 +654,7 @@ export function registerSubagentTool(
     } catch (error) {
       return toolError(`Error: ${(error as Error).message}`);
     }
-    const approve = isPathUnder(latest.cwd, masterCwd);
+    const approve = historyWorktree !== null || isPathUnder(latest.cwd, masterCwd);
     const resumeFile = latest.sessionFile && existsSync(latest.sessionFile) ? latest.sessionFile : null;
     const parentSessionDir = (toolCtx as { sessionManager?: { getSessionDir?: () => string | undefined } } | undefined)
       ?.sessionManager?.getSessionDir?.() ?? '';
@@ -565,6 +666,12 @@ export function registerSubagentTool(
       ...(sessionDir ? { sessionDir } : {}),
     }), ...profileArgs];
     const contextWindow = parseContextWindow(latest.contextWindow);
+    const resumeWorktreePlacement: WorktreePlacement | null = historyWorktree
+      ? { space: historyWorktree.space, tab: freshHerdrId('tb'), reused: true }
+      : null;
+    const resumedWorktree: HistoryWorktree | null = historyWorktree && resumeWorktreePlacement
+      ? { ...historyWorktree, tab: resumeWorktreePlacement.tab }
+      : null;
     const delegation = {
       parentPaneId: env.terminalId,
       parentSessionId: bareSessionId(deps.getSessionId()),
@@ -577,7 +684,9 @@ export function registerSubagentTool(
       reservation = await reserveCapacity(client, env.terminalId, maxActive, taskId);
       const spawned = await spawner.spawnWorker(
         {
-          desiredTab: latest.tabName || null,
+          ...(resumeWorktreePlacement
+            ? { herdr: { space: resumeWorktreePlacement.space, tab: resumeWorktreePlacement.tab } }
+            : { desiredTab: latest.tabName || null }),
           description: latest.description,
           labels: {
             [DEPTH_LABEL_KEY]: String(launch?.depth ?? 1),
@@ -615,6 +724,7 @@ export function registerSubagentTool(
         thinking: storedThinking,
         maxTurns,
         maxSteps,
+        ...(resumedWorktree ? { worktree: resumedWorktree } : {}),
         forkedFrom: latest.forkedFrom,
         forkedFromTaskId: latest.forkedFromTaskId,
         createdAt: Date.now(),
@@ -625,6 +735,7 @@ export function registerSubagentTool(
         reused: false,
         paneId, taskId, slug: latest.slug ?? null, contextWindow, model: storedModel, thinking: storedThinking,
         maxTurns, maxSteps, sessionFile, sessionRestored: resumeFile !== null,
+        ...(resumedWorktree ? { worktree: worktreeDetails(resumedWorktree, false) } : {}),
         depth: launch?.depth ?? 1,
         readOnly: depthPolicy(launch).readOnly,
         capacity: capacityDetails(reservation),
@@ -732,13 +843,14 @@ export function registerSubagentTool(
     name: 'hc_agent',
     label: 'HC Agent',
     description: SUBAGENT_DESCRIPTION,
-    promptSnippet: 'hc_agent (Herdr): spawn a Pi worker in a herdr-core terminal, resume it, or list live children',
+    promptSnippet: 'hc_agent (Herdr): spawn a Pi worker in a herdr-core terminal (optionally in a git worktree), resume or fork it, or list live children',
     outputSchema: HC_AGENT_OUTPUT_SCHEMA,
     promptGuidelines: [
       'Use hc_agent (the pi-hc tool that works with Herdr) spawn for self-contained work whose result matters or can run in parallel; the worker does not see this conversation, so put paths, acceptance criteria, test commands and the desired report shape into prompt.',
       'The worker receives your prompt through hc terminal.send and reports back with hc_agents action send; inspect stalled children with hc_agents action read and manage them with hc_agents send/stop/rm/renew.',
       'Workers can discover and message sibling workers with hc_agents action list + hc_agents action send (siblings cannot read each other\'s transcripts with hc_agents action read). Decide from the user task whether a worker should involve a sibling\'s direct children; if needed, state the coordination route in the worker prompt because they are outside its family view.',
-      'Pass description, prompt, cwd, tab, agent, model and contextWindow as top-level arguments, not inside a parameters object.',
+      'Pass description, prompt, cwd, tab, agent, model, contextWindow and worktree/worktree_branch/worktree_base/worktree_path as top-level arguments, not inside a parameters object.',
+      'For isolated branch work use hc_agent worktree "create" (with optional worktree_branch, worktree_base, worktree_path) or worktree "open" (exactly one of worktree_branch or worktree_path). Do not combine worktree with cwd or tab: the checkout becomes the worker cwd and its Herdr workspace; resume reuses the recorded checkout without a worktree argument.',
       'Pick the agent profile/model/level by task shape: low thinking for recon, lookups and mechanical work; medium/high for routine implementation and focused review; high/xhigh/max for complex bounded tasks with clear goals; intent-strong profiles/models for ambiguous design, product or planning work.',
       'Override thinking for one spawn with a model :level suffix (e.g. "provider/model:high" or ":high"); it wins over the profile thinking default. pi-hc.maxThinking caps the effective level before launch.',
       'Use contextWindow (positive integer tokens) to give a child a different context budget from its selected model; it is persisted and restored on resume.',
@@ -756,8 +868,15 @@ export function registerSubagentTool(
       description: Type.Optional(Type.String({ description: '[spawn] Short task label shown in Herdr and the TUI widget' })),
       agent: Type.Optional(Type.String({ description: '[spawn] Markdown agent profile name from ~/.pi/agent/agents or .pi/agents' })),
       prompt: Type.Optional(Type.String({ description: '[spawn] The complete self-contained task' })),
-      cwd: Type.Optional(Type.String({ description: '[spawn] Existing directory to run in (absolute or workspace-relative)' })),
-      tab: Type.Optional(Type.String({ description: '[spawn] Optional app tab name ("main" = your tab); omit for no pane' })),
+      cwd: Type.Optional(Type.String({ description: '[spawn/fork] Existing directory to run in (absolute or workspace-relative); cannot be combined with worktree' })),
+      worktree: Type.Optional(Type.Union([
+        Type.Literal('create'),
+        Type.Literal('open'),
+      ], { description: '[spawn/fork] Create a git worktree from the current workspace or open an existing checkout of this repo; binds worker cwd to that checkout and places the worker in its Herdr workspace. Cannot be combined with cwd or tab; not accepted by resume' })),
+      worktree_branch: Type.Optional(Type.String({ description: '[worktree] Branch to create/check out (create default: pihc/<task>-<id>); [open] locate the existing checkout by branch; open requires exactly one of worktree_branch or worktree_path' })),
+      worktree_base: Type.Optional(Type.String({ description: '[worktree create] Base commit-ish for a new branch (default HEAD); only valid with create' })),
+      worktree_path: Type.Optional(Type.String({ description: '[worktree create] Optional destination path (default: Herdr worktrees directory/<repo>/<branch>); [worktree open] existing checkout path; open requires exactly one of worktree_path or worktree_branch' })),
+      tab: Type.Optional(Type.String({ description: '[spawn/fork] Optional app tab name ("main" = your tab); omit for no pane; cannot be combined with worktree' })),
       model: Type.Optional(Type.String({ description: '[spawn] Optional model id; defaults to this session\'s model or the profile model. Append a :level suffix (off/minimal/low/medium/high/xhigh/max) such as provider/model:high or :high to override the profile thinking default for this call.' })),
       contextWindow: Type.Optional(Type.Integer({
         minimum: 1,

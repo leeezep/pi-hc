@@ -37,6 +37,17 @@ export interface UsageCounted {
   byModel: Record<string, ModelUsageTotal['usage']>;
 }
 
+/** Git worktree metadata persisted so resume returns the agent to the checkout's Herdr space. */
+export interface HistoryWorktree {
+  mode: 'create' | 'open';
+  path: string;
+  branch: string | null;
+  base: string | null;
+  repoRoot: string;
+  space: string;
+  tab: string;
+}
+
 export interface HistoryEntry {
   taskId: string;
   kind: string;
@@ -56,6 +67,8 @@ export interface HistoryEntry {
   agentProfile?: AgentLaunch;
   /** Optional per-subagent context window override (tokens), restored on resume. */
   contextWindow?: number;
+  /** Worktree binding when the agent was spawned/forked into a git worktree checkout. */
+  worktree?: HistoryWorktree;
   /** Model/thinking chosen at spawn; restored on resume when the session file is missing. */
   model?: string;
   thinking?: ThinkingLevel;
