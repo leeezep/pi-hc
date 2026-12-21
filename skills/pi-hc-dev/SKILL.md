@@ -28,7 +28,8 @@ npm run pack:check
 - `hc_agents wait` uses native core `terminal.wait` and `messageWake`; never sleep or poll lists. Complete reports are read from inbox and acked.
 - Capacity (`pi-hc.maxActiveSubagents`, default 8) is a tree-wide **soft** advisory; root excluded. Never block spawn/resume/fork; return a warning and honor explicit root instructions.
 - Depth 2 is read-only (`read`, `grep`, `find`, `ls`, `hc_agents`) and cannot spawn or run renew/stop/rm. `maxTurns`/`maxSteps` notify once and never kill.
-- `hc_agent` spawns nested Pi workers with profiles/model/thinking/contextWindow; `hc_agents renew` preserves history with `pi --session`; `hc_agent fork` uses `pi --fork`.
+- `hc_agent` spawns nested Pi workers with profiles/model/explicit required thinking/contextWindow (no parent/profile thinking fallback; `medium`/`high` normal execution, `xhigh`/`max` only strong architecture/research, DeepSeek V4.1 `high` only); `hc_agents renew` preserves history with `pi --session`; `hc_agent fork` uses `pi --fork`.
+- `hc_terminal` stays on core terminal RPCs and pure `terminal-core.ts`; it is unavailable to read-only depth-2 leaves. `hc_agent worktree` uses local `git worktree` (no core worktree RPC) and the `herdr.space`/`herdr.tab` label contract; keep worktree rollback limited to newly created worktrees/branches, and keep `worktree` exclusive with `cwd`/`tab`.
 - Widget rows show model, status, task, activity, elapsed, turns, steps and footer-style tokens, aligned by display width with fixed two-space gaps and max 10 lines.
 - Activity strings use `src/i18n.ts` (Chinese default, `PI_HC_LANG=en`); tool descriptions and guidelines stay English.
 - All registered tools declare `outputSchema` and return matching `structuredContent` (same payload as `details`); update `src/output-schemas.ts` alongside any result-shape change.
@@ -42,7 +43,8 @@ npm run pack:check
 ## Useful references
 
 - `src/index.ts` — composition/registration and session labels.
-- `src/subagent-tool.ts` / `src/agent-profiles.ts` — `hc_agent` spawn/resume/fork and profile scope.
+- `src/subagent-tool.ts` / `src/agent-profiles.ts` / `src/worktree.ts` — `hc_agent` spawn/resume/fork (including worktree binding), profile scope, and worktree planning/git runner.
+- `src/terminal-core.ts` / `src/terminal-tool.ts` / `src/options.ts` — `hc_terminal` pure logic and runtime adapter (persistent shells, native wait, idle reminders).
 - `src/agents-tool.ts` / `src/family-core.ts` — `hc_agents` control, wait, stats, transcripts.
 - `src/message-journal.ts` / `src/agent-status.ts` / `src/agent-limits.ts` / `src/agent-capacity.ts` — delivery journal (with sender `taskId`), stopReason/costs, soft limits, soft capacity.
 - `src/notice-batcher.ts` / `src/parent-notice-state.ts` / `src/parent-notices.ts` / `src/usage-ledger.ts` — batched/deduped parent notices, busy-parent gating, stalled reminders, and parent usage accounting. Keep transitions in the pure `parent-notice-state.ts` reducer (plain data/effects, no I/O or timers); `parent-notices.ts` is the runtime adapter.

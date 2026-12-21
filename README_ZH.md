@@ -1,6 +1,6 @@
 # pi-hc · 轻量 Pi × herdr-core 本地集成
 
-**pi-hc** 是一个轻量的 [Pi](https://pi.dev/) 扩展，把 Pi 会话接到本机 [herdr-core](https://herdr.dev/)（`hc`）终端和同 core 的其他 Pi agent。**Herdr app** 负责展示终端和状态（可选），不需要任何 app 侧 mod。若启动时未检测到 Herdr/hc 环境（缺少 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET`），pi-hc 会给出 warning 并跳过注册 `hc_agent`、`hc_agents` 工具与 widget（`ask_user_question` 仍保留）。
+**pi-hc** 是一个轻量的 [Pi](https://pi.dev/) 扩展，把 Pi 会话接到本机 [herdr-core](https://herdr.dev/)（`hc`）终端和同 core 的其他 Pi agent。**Herdr app** 负责展示终端和状态（可选），不需要任何 app 侧 mod。若启动时未检测到 Herdr/hc 环境（缺少 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET`），pi-hc 会给出 warning 并跳过注册 `hc_agent`、`hc_agents`、`hc_terminal` 工具与 widget（`ask_user_question` 仍保留）。
 
 ## 功能
 
@@ -15,7 +15,9 @@
   - `stats` 输出每个 agent 的 stopReason、turns、steps、token、可用时的货币成本、descendants 和聚合 treeCost。
   - `stop` 中断/结束；`rm` kill 后删除子终端。
   - 每个 `hc_agents` 结果的 JSON payload 都带 `action` 字段区分动作。
-- **`hc_agent` 工具（配合 Herdr）**：`spawn`、`resume`、`fork`、`list`、`help`。depth 1 worker 可编辑和继续 spawn，depth 2 为只读且不能 spawn/stop/rm/renew。`fork` 使用 `pi --fork` 保留完整 session 与 lineage，不做有风险的消息范围切片。在 herdr-core 子终端里启动隔离 Pi 会话（Herdr app 会将其列在当前 agent 下或指定 tab 中），使用独立 `--session-dir`，等 session 就绪后通过 hc `terminal.send` 发送初始 prompt。可选 `model` 选择子会话模型；在末尾追加 `:level` 后缀（`off`…`max`，例如 `provider/model:high` 或 `:high`）可在本次调用中覆盖 profile 的 `thinking` 默认值。按任务形态选择 profile/model/等级：侦察、查找和机械工作用 low；常规实现和聚焦评审用 medium/high；目标明确的复杂任务用 high/xhigh/max；模糊的设计、产品或规划工作选更擅长理解意图的模型。没有后缀时使用 profile 的 `thinking` 默认值，否则继承父会话的模型/thinking。Pi 设置中的 `pi-hc.maxThinking` 会限制有效等级，超过上限的请求会在启动前失败。模型、thinking 以及可选 `contextWindow`（正整数 token，覆盖所选模型的上下文窗口，作用于压缩阈值与上下文统计）都会写入历史并在 `resume` 时恢复。worker 用 `hc_agents action send` 回传给父，父可用 `hc_agents action read` 查看。worker 可用 `hc_agents action list`/`send` 发现并联系兄弟 worker（兄弟之间不能互相 `read`）；主 agent 根据用户任务判断是否需要联系兄弟代理的直系子代理，如需则在任务 prompt 中说明协作路径。
+- **`hc_terminal` 工具（配合 Herdr）**：在专用 herdr-core 终端中维持持久交互 shell：`open`、`send`、`wait`、`read`、`signal`（`ctrl+c`/`ctrl+d`/`ctrl+z`/`esc`/`enter`）、`close`、`list`。shell 的 cwd、环境和后台进程跨调用保留；`send` 加 `wait: true` 会注入退出哨兵并返回退出码与输出，`wait` 支持字面量/正则屏幕等待和日志文件追踪，超时返回最近输出尾部而不是逼模型反复轮询；同时检测回显自匹配、续行提示符和全屏 TUI。master 和 depth 1 worker 会注册该工具（只读 depth 2 leaf 不注册）；`session_shutdown` 会清理全部 shell，空闲 shell 在回合结束与闲置超阈值后收到排队的 follow-up 提醒（前台仍有任务占用 pane 时不催）。可选环境变量：`PI_HC_TERMINAL_PROMPT`、`PI_HC_TERM_IDLE_MS`、`PI_HC_TERM_GRACE_MS`、`PI_HC_TERM_READ_MAX`。
+- **`hc_agent` 工具（配合 Herdr）**：`spawn`、`resume`、`fork`、`list`、`help`。depth 1 worker 可编辑和继续 spawn，depth 2 为只读且不能 spawn/stop/rm/renew。`fork` 使用 `pi --fork` 保留完整 session 与 lineage，不做有风险的消息范围切片。在 herdr-core 子终端里启动隔离 Pi 会话（Herdr app 会将其列在当前 agent 下或指定 tab 中），使用独立 `--session-dir`，等 session 就绪后通过 hc `terminal.send` 发送初始 prompt。可选 `model` 选择子会话模型。`spawn`/`fork` 的 `thinking` 是**必填项**，必须在顶层参数显式指定（`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`），不会隐式继承父会话或 profile 默认值。简单侦察、查找和机械工作用 `low`；一般派发执行任务和聚焦评审用 `medium` 或 `high`，不要动辄拉到高档。`xhigh`/`max` 只有很强的任务需要架构设计规划、研究学习时才用；例如 DeepSeek V4.1 只建议 `high`。旧的 `model` `:level` 后缀仅作兼容，必须与 `thinking` 一致。Pi 设置中的 `pi-hc.maxThinking` 会限制有效等级，超过上限的请求会在启动前失败。模型、thinking 以及可选 `contextWindow`（正整数 token，覆盖所选模型的上下文窗口，作用于压缩阈值与上下文统计）都会写入历史并在 `resume` 时恢复；`resume` 和 `hc_agents renew` 复用已记录的 thinking 等级。worker 用 `hc_agents action send` 回传给父，父可用 `hc_agents action read` 查看。worker 可用 `hc_agents action list`/`send` 发现并联系兄弟 worker（兄弟之间不能互相 `read`）；主 agent 根据用户任务判断是否需要联系兄弟代理的直系子代理，如需则在任务 prompt 中说明协作路径。
+- **给 worker 创建 git worktree**：`hc_agent` 的 spawn/fork 接受 `worktree: "create"` 或 `"open"`，可选 `worktree_branch`、`worktree_base`、`worktree_path`。`create` 基于当前工作区新增 git worktree：从 `worktree_base`/HEAD 新建分支（默认分支名 `pihc/<task>-<id>`）或签出已有本地分支；默认路径遵循 Herdr app 的 `worktrees.directory` 布局（`<directory>/<repo>/<branch>`，未配置时 `~/.herdr/worktrees`），也可显式指定路径（必须在已有 checkout 之外）。`open` 按分支或路径找到本仓库已有 checkout。worker 的 cwd 会绑定到该 checkout，终端带 `herdr.space`/`herdr.tab` label，让 Herdr 把新建 worktree 纳管为新工作区，或在已展示该 checkout 的工作区里新开 tab。`worktree` 不能与 `cwd`/`tab` 同时使用；worktree 元数据写入历史并供 `resume` 恢复；spawn 失败会回滚本次新建的 checkout 与分支。需要本机 `git`。
 - **Agent profiles**：`~/.pi/agent/agents` / `.pi/agents` 中的 Markdown profile，控制子会话的 prompt、skills、tools、模型、thinking、允许的 agent 和深度。最小 frontmatter 示例：
 
   ```markdown
@@ -29,7 +31,7 @@
   返回精确文件路径和实现所需的最小上下文。
   ```
 
-  `thinking` 是 profile 默认等级（`off`…`xhigh`；`max` 可通过 model 后缀使用），`thinkingLevels` 可限制调用方可请求的等级。侦察、查找和机械工作用 `low`，常规实现与评审用 `medium`/`high`，目标明确的复杂任务用 `high`/`xhigh`/`max`，模糊的设计、产品或规划工作选更擅长理解意图的 profile/model（通常 `low`/`medium`）。单次覆盖用 `model` 后缀，例如 `provider/model:high` 或 `:high`。可在 Pi 设置（`~/.pi/agent/settings.json` 或项目 `.pi/settings.json`）中设置硬上限：
+  `thinking` 是 profile 直接启动时的默认等级（`off`…`xhigh`），`thinkingLevels` 可限制调用方可请求的显式等级。`hc_agent spawn`/`fork` 仍然必须显式传入顶层 `thinking`（`off`…`max`），它会覆盖 profile 默认值；若 profile 没有把 `thinkingLevels` 限制到更低等级，也可以请求 `max`。侦察、查找和机械工作用 `low`；一般派发执行和评审用 `medium`/`high`；`xhigh`/`max` 只有很强的任务需要架构设计规划、研究学习时才用，不要把 `max` 当默认值；例如 DeepSeek V4.1 只建议 `high`。旧 `model` `:level` 后缀仅作兼容，必须与 `thinking` 一致。可在 Pi 设置（`~/.pi/agent/settings.json` 或项目 `.pi/settings.json`）中设置硬上限：
 
   ```json
   {
@@ -46,12 +48,12 @@
 - **自动父级通知**：父会话一侧的 pi-hc 扩展通过共享 core children watch 监听直系 child，并直接注入自己的 Pi 会话（`pi.sendMessage`，`customType: "pi-hc-notice"`）：`error`、阻塞对话框、`aborted` 以及一次性 `[silent_done]` 完成通知。普通通知会合批（300ms debounce、最长等待 1s）并按稳定 key 去重，`error`/阻塞/`aborted`/`stalled` 等需要留意的通知绕过合批；父 agent 正在运行时不注入任何通知，在 `agent_settled` 时统一补发。每条通知带子会话身份（`taskId`、pane、session id/file）和 `[pi-hc progress] n/m` 进度行；父会话 inbox 中已有该 child 本轮上报时不再发 `silent_done`，直到它下次真正上报后才重新武装。子会话持续工作且无进度超过阈值（60s 起，随 thinking 级别 ×2/×5/×10）会发一次 `stalled` 提醒；工具调用执行期间（`pihc.tool-active=1`）阈值有 240s 下限，避免长命令被过早提醒，只提醒不打断、不杀进程。已投递通知的去重 key 持久化在 `<agentRoot>/pi-hc/notices/`，父进程重启不会重复通知；`session_shutdown` 会清掉未发通知并重置忙碌状态，watch 断线重连后会做一次补偿扫描，重建断线期间错过的状态与用量。子会话 settle 后，其自身按模型统计的用量会用 `pi.appendUsage({ kind: "subagent" })` 补记到父会话账本（水位记录在历史行上），因此父会话 footer = 父自有 + 直系子会话自有；fork 子会话统计会排除继承自父会话的 fork 前历史条目。
 - **消息身份**：`hc_agents send` 回执与 inbox 记录带发送者的 `taskId`，父会话可据此把上报对应到具体任务。
 - **TUI widget**：FleetView 风格的静态 widget，列出当前存活的直系 subagent；默认位于编辑器上方（`aboveEditor`），将 `pi-hc.widgetPlacement` 设为 `belowEditor` 可移回编辑器下方。顶部一行紧凑摘要（`1 active agent · 1 subagent`），随后每个 child 一行静态记录，按终端显示宽度补齐列（中文按 2 列计）并用两个空格固定间隔，所有行左右对齐便于横向对比：`<任务>  <状态>  <模型>  <当前行为>  <耗时>  <轮数>  <步数>  <主 footer 同格式的 token/缓存/上下文统计>`。第一列显示任务名而不是 herdr-core 终端地址，超过 24 个显示列时用 `…` 省略，例如 `    wait-resume-test  done  auto/deepseek-v4.1-flash  4m37s  3 turns  12 steps  ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)`；不支持交互导航或操作。worker 会在关键节点把当前行为写入 `pihc.activity` 标签（思考、读取/编辑文件、运行命令、等待回答等）；默认中文，设置 `PI_HC_LANG=en` 可切换为英文。任务上报 `done`、`idle` 或 `error` 后，已运行时长冻结。创建 subagent 时会按任务描述生成一个可读的 core 终端名（ASCII slug，存活终端间唯一）。子列表通过共享 core children watch 事件驱动刷新（断线期间回退到 `terminal.list`），本地定时器只刷新耗时与指标；统计通过 core `file.read` 的 `offset`/`limit` 分块增量读取子会话 JSONL；完整状态仍由 Herdr app 根据 Pi 原生 OSC 7501 显示。
-- **结构化工具输出**：`hc_agents`、`hc_agent`、`ask_user_question` 均声明 `outputSchema` 并返回与 `details` 一致的 `structuredContent`（同一份 JSON payload）；Pi codemode 脚本会直接收到结构化值，`hc_agents` 和 `hc_agent` 的结果带 `action` 字段区分动作。
-- **其他工具**：`ask_user_question`（由 Pi 原生 blocked 上报展示对话框）。
+- **结构化工具输出**：`hc_agents`、`hc_agent`、`hc_terminal`、`ask_user_question` 均声明 `outputSchema` 并返回与 `details` 一致的 `structuredContent`（同一份 JSON payload）；Pi codemode 脚本会直接收到结构化值，`hc_agents` 和 `hc_agent` 的结果带 `action` 字段区分动作。
+- **提问工具**：`ask_user_question`（由 Pi 原生 blocked 上报展示对话框）。
 
 ## 安装
 
-要求：Node ≥ 22.19、当前 Pi（已测试 1.10.0）、herdr-core ≥ 0.1.22（native children wait）；Herdr app 可选。旧 host 缺少能力时返回明确 unavailable/error，不伪造统计。
+要求：Node ≥ 22.19、当前 Pi（已测试 1.10.0）、herdr-core ≥ 0.1.22（native children wait）；Herdr app 可选；worktree 功能需要本机 `git`。旧 host 缺少能力时返回明确 unavailable/error，不伪造统计。
 
 ```sh
 # GitHub 发布源
@@ -70,11 +72,12 @@ pi -e /path/to/pi-hc/src/index.ts
 ## 工作方式
 
 - pi-hc 通过 `HC_TERMINAL_SOCKET` 以 `HC_TERMINAL_ID` 身份连接 core JSON-RPC。
-- 子终端通过 `terminal.run` 创建，`parent` 为发起方 Pi，带 `pihc.agent=1` 和 `pihc.task` label；不写 `herdr.space`/`herdr.tab` 时 Herdr app 将其列为父 agent 下的 sub-agent，指定 `tab` 才放入对应 tab。
+- 子终端通过 `terminal.run` 创建，`parent` 为发起方 Pi，带 `pihc.agent=1` 和 `pihc.task` label；不写 `herdr.space`/`herdr.tab` 时 Herdr app 将其列为父 agent 下的 sub-agent，指定 `tab` 才放入对应 tab；worktree worker 则带 checkout 的 `herdr.space`/`herdr.tab` 放置信息。
+- `hc_terminal` 通过 `terminal.run` 打开 shell（继承当前终端的 app 放置 label），把持久终端登记表作为 `pi-hc.terminals` 自定义会话条目保存，并调用 core 的 `terminal.read`/`terminal.send`/`terminal.wait`/`terminal.keys`/`terminal.interrupt`/`terminal.kill`/`terminal.rm`。空闲提醒是父会话侧 `pi.sendMessage` 自定义消息，以 `followUp` 排队且不 `triggerTurn`，不会唤醒 agent。worktree 创建仅使用本地 `git worktree add/list/remove`（herdr-core 没有 worktree RPC），Herdr 通过同一套 `herdr.space`/`herdr.tab` label 契约纳管 checkout。
 - 状态只来自 Pi 原生 OSC 7501，core 存储、Herdr 展示。
 - transcript label：`pihc.session`（session 文件）、`pihc.session-id`；子会话带上下文窗口覆盖时还有 `pihc.context-window`。
 - core 会把子进程的 blocked/error/exit note 注入父 PTY；agent 消息走 `terminal.send`，自动父级通知与用量记账走父会话自己的 Pi 宿主 API（`pi.sendMessage` 自定义消息与 `pi.appendUsage({ kind: "subagent" })`）；消息账本 JSONL 位于 `<agentRoot>/pi-hc/messages/`；容量预留位于 `<agentRoot>/pi-hc/capacity/`（进程崩溃后 10 分钟过期）；已投递通知的 key 位于 `<agentRoot>/pi-hc/notices/`；用量水位记录在 `<agentRoot>/pi-hc/history/` 的历史行上。
-- 历史记录和 worker marker 位于 `<agentRoot>/pi-hc/`；环境变量覆盖使用 `PI_HC_*` 前缀。`PI_HC_LANG=en` 将 worker 行为文案切换为英文（默认中文）。`PI_HC_CONTEXT_WINDOW` 只是通过 `terminal.run` 传给该子进程的环境变量，不会修改 `~/.pi/agent/settings.json`、`models.json` 或你的 shell 环境。widget 统计末尾的 `(auto)` 对应 Pi 的自动压缩指示器。
+- 历史记录和 worker marker 位于 `<agentRoot>/pi-hc/`；环境变量覆盖使用 `PI_HC_*` 前缀。`PI_HC_LANG=en` 将 worker 行为文案切换为英文（默认中文）。`PI_HC_CONTEXT_WINDOW` 只是通过 `terminal.run` 传给该子进程的环境变量，不会修改 `~/.pi/agent/settings.json`、`models.json` 或你的 shell 环境。终端清理/提示还会读取可选环境变量 `PI_HC_TERMINAL_PROMPT`、`PI_HC_TERM_IDLE_MS`、`PI_HC_TERM_GRACE_MS`、`PI_HC_TERM_READ_MAX`。widget 统计末尾的 `(auto)` 对应 Pi 的自动压缩指示器。
 
 ## 目录
 

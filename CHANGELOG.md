@@ -2,6 +2,17 @@
 
 pi shows the entries newer than your last seen version under "Extension Updates" after `pi update`.
 
+## [Unreleased]
+
+### Added
+
+- Restored the Herdr terminal surface as a first-class `hc_terminal` tool (registered for the master and depth-1 workers; read-only depth-2 leaves stay tool-minimal). Actions: `open`, `send` (`wait: true` injects an exit sentinel and returns exit code/output), `wait` (literal/regex pane patterns, log-file `file` tailing, native herdr-core `terminal.wait` via `CoreClientLike.waitForOutput`, timeout tail instead of blind polling), `read` (incremental pane read with echo and fullscreen-TUI detection), `signal`, `close`, `list`. Shells persist across calls, carry the parent terminal's placement labels, and are killed/removed on `session_shutdown`; idle shells get queued follow-up reminders after the turn and idle threshold unless a foreground job owns the pane. Declares `HC_TERMINAL_OUTPUT_SCHEMA` (`action`-discriminated) and returns matching `structuredContent`.
+- `hc_agent` spawn/fork worktree support: `worktree: "create" | "open"` plus `worktree_branch`, `worktree_base`, `worktree_path`. Creates/locates a git worktree for the current workspace using local `git` (no herdr-core worktree RPC), follows the Herdr app's `worktrees.directory` layout (`README`/`INSTALL`), binds the worker's `cwd` to the checkout, places the worker in a new `herdr.space`/`herdr.tab` workspace (or a new tab in the workspace already showing an opened checkout), records worktree metadata in history, reuses it on `resume`, and rolls back a newly created worktree/branch if spawn fails. `worktree` cannot be combined with `cwd` or `tab`.
+
+### Changed
+
+- `hc_agent spawn`/`fork` now require an explicit top-level `thinking` argument (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`) instead of falling back to the parent or profile thinking default; `resume` and `hc_agents renew` keep the stored level. The tool description, help manual, prompt guidelines, and parameter schema state the required field and task-based guidance: `medium`/`high` for ordinary delegated execution and focused review, `xhigh`/`max` only for very strong tasks needing architecture design/planning or research/learning, and DeepSeek V4.1 should use `high` only. A legacy `model` `:level` suffix is accepted only when it matches `thinking`.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added
