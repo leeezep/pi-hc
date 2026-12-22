@@ -15,6 +15,7 @@ test('index outside a core terminal registers only ask_user_question and profile
   await index(pi as never);
   assert.deepEqual([...pi.tools.keys()].sort(), ['ask_user_question']);
   assert.ok(pi.tools.get('ask_user_question')!.outputSchema, 'ask_user_question declares outputSchema');
+  assert.equal(pi.commands.has('pi-hc-settings'), true, 'root session registers the policy command');
   assert.ok(pi.flags.has('pi-hc-agent-profile') || pi.listeners.get('session_start')!.length > 0);
   const ctx = {
     ui: { notify: (message: string, level?: string) => { notices.push({ message, level }); } },
@@ -58,6 +59,7 @@ test('index master and depth-1 workers register hc_agent and hc_terminal; depth-
   const worker = fakePi();
   await index(worker as never);
   assert.deepEqual([...worker.tools.keys()].sort(), ['ask_user_question', 'hc_agent', 'hc_agents', 'hc_terminal']);
+  assert.equal(worker.commands.has('pi-hc-settings'), false, 'worker sessions do not register the policy command');
   await fire(worker, 'session_start', { reason: 'startup' }, ctx);
   await fire(worker, 'before_agent_start', {
     systemPromptOptions: { sections: {} },

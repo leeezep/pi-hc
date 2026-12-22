@@ -45,6 +45,7 @@ import { registerParentNotices } from './parent-notices.ts';
 import { platformPaths } from './platform-paths.ts';
 import { swallow } from './swallow.ts';
 import { bareSessionId } from './session-utils.ts';
+import { registerSubagentPolicyCommand } from './subagent-policy-command.ts';
 import { registerSubagentTool } from './subagent-tool.ts';
 import { registerTerminalTool } from './terminal-tool.ts';
 import {
@@ -79,6 +80,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   let warnedMissingHerdr = false;
   const agentProfile = installAgentProfile(pi);
   registerContextWindowOverride(pi);
+  if (!isSubagent) {
+    registerSubagentPolicyCommand(pi);
+  }
   const { client, env } = createCoreClient();
   // Pi forbids action APIs (including getSettings) while the extension module is loading.
   let maxDepth = configuredMaxDepth(undefined);
