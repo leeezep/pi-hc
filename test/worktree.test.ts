@@ -84,10 +84,11 @@ test('worktree: Herdr app worktrees.directory settings path and validation', asy
   await withCleanup(async (cleanup) => {
     const appHome = cleanup.tempDir('wt-app');
     const env = { HERDR_APP_HOME: appHome.path, HOME: appHome.path };
-    assert.equal(await readHerdrWorktreeRoot({ env, home: appHome.path }), join(appHome.path, '.herdr', 'worktrees'));
+    const expectedRoot = join(appHome.path, '.herdr', 'worktrees').replace(/\\/g, '/');
+    assert.equal(await readHerdrWorktreeRoot({ env, home: appHome.path }), expectedRoot);
     const custom = join(appHome.path, 'custom-worktrees');
     writeFileSync(join(appHome.path, 'settings.json'), JSON.stringify({ worktrees: { directory: custom } }));
-    assert.equal(await readHerdrWorktreeRoot({ env, home: appHome.path }), custom);
+    assert.equal(await readHerdrWorktreeRoot({ env, home: appHome.path }), custom.replace(/\\/g, '/'));
     writeFileSync(join(appHome.path, 'settings.json'), '{"worktrees":{"directory":"relative"}}');
     await assert.rejects(readHerdrWorktreeRoot({ env, home: appHome.path }), /absolute path|start with/);
     writeFileSync(join(appHome.path, 'settings.json'), '{bad json');

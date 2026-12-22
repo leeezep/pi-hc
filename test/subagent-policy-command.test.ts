@@ -595,8 +595,8 @@ test('pi-hc-settings: available model ids mirror /model scoping behaviour and st
   assert.match(status, /model: magpie\/cheap, magpie\/other/);
   assert.match(status, /thinking: <= high/);
   assert.match(status, /contextWindow: 100000/);
-  assert.match(status, /系统设置: \/agent\/settings\.json/);
-  assert.match(status, /项目覆盖: \/repo\/\.pi\/settings\.json/);
+  assert.ok(status.includes(`系统设置: ${join('/agent', 'settings.json')}`), status);
+  assert.ok(status.includes(`项目覆盖: ${join('/repo', '.pi', 'settings.json')}`), status);
   assert.match(formatPolicyStatus({ 'pi-hc': { subagent: 'bad' } }, {
     cwd: '/repo',
     projectTrusted: false,
