@@ -21,6 +21,24 @@ interface ToolResult { content: Array<{ text: string }>; details: Record<string,
 const execute = (pi: FakePi, params: Record<string, unknown>, ctx: unknown = { cwd: '/repo' }) =>
   pi.tools.get('hc_agent')!.execute!('tc', params, undefined, undefined, ctx) as Promise<ToolResult>;
 
+const DEFAULT_TEST_SUBAGENT_POLICY = {
+  models: ['magpie/model-x', 'anthropic/claude-sonnet', 'magpie/parent-model'],
+  thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+};
+
+function setPiHc(pi: FakePi, patch: Record<string, unknown>): void {
+  const current = pi.settings['pi-hc'] && typeof pi.settings['pi-hc'] === 'object' && !Array.isArray(pi.settings['pi-hc'])
+    ? pi.settings['pi-hc'] as Record<string, unknown>
+    : {};
+  pi.settings['pi-hc'] = { ...current, ...patch };
+}
+
+function subagentPi(): FakePi {
+  const pi = fakePi();
+  setPiHc(pi, { subagent: structuredClone(DEFAULT_TEST_SUBAGENT_POLICY) });
+  return pi;
+}
+
 function setup(t: { after(fn: () => void): void }) {
   const home = new TempHome('pi-hc-subagent-');
   const repo = mkdtempSync(join(tmpdir(), 'pi-hc-subagent-repo-'));
@@ -58,7 +76,7 @@ test('subagent spawn: launches a core terminal with agent/task labels, waits for
     send: async (target, text) => { sendCalls.push({ target, text }); },
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
@@ -116,7 +134,7 @@ test('subagent spawn: contextWindow override is validated, passed via env, persi
     getTerminal: async () => fakeChild(current.labels, sessionFile),
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
@@ -166,7 +184,7 @@ test('subagent spawn: thinking is required; model :level suffix must match; rest
     getTerminal: async () => fakeChild(current.labels, missingSessionFile),
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
@@ -194,11 +212,17 @@ test('subagent spawn: thinking is required; model :level suffix must match; rest
   assert.match(toolDescription, /direct children.*state the route|state the route.*direct children/i);
   assert.match(toolDescription, /git worktree/i);
   assert.match(toolDescription, /worktree "create".*worktree "open"/i);
+  assert.match(toolDescription, /pi-hc\.subagent/);
+  assert.match(toolDescription, /project `?\.pi\/settings\.json`? overrides/i);
+  assert.match(toolDescription, /ask the user to configure it first/i);
   assert.match(tool.promptSnippet ?? '', /thinking is required/i);
+  assert.match(tool.promptSnippet ?? '', /system subagent policy required/i);
   assert.match(tool.promptSnippet ?? '', /worktree/i);
   assert.match(tool.promptSnippet ?? '', /fork/i);
   assert.ok(tool.promptGuidelines?.some((line) => /`thinking` is REQUIRED/.test(line) && /DeepSeek V4\.1/.test(line) && /architecture design/.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /model :level suffix/.test(line) && /must match thinking/.test(line)));
+  assert.ok(tool.promptGuidelines?.some((line) => /pi-hc\.subagent/.test(line) && /not configured/i.test(line) && /ask the user to configure it first/i.test(line)));
+  assert.ok(tool.promptGuidelines?.some((line) => /project \.pi\/settings\.json override takes precedence/i.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /sibling workers/i.test(line) && /direct children/i.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /worktree "create"/.test(line) && /worktree "open"/.test(line) && /resume reuses/i.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /worktree_branch/.test(line) && /top-level arguments/i.test(line) && /thinking/.test(line)));
@@ -209,6 +233,9 @@ test('subagent spawn: thinking is required; model :level suffix must match; rest
   assert.match((properties.worktree as { description: string }).description, /Cannot be combined with cwd or tab/);
   assert.match((properties.worktree as { description: string }).description, /not accepted by resume/);
   assert.match((properties.worktree_path as { description: string }).description, /exactly one/);
+  assert.match((properties.model as { description: string }).description, /pi-hc\.subagent allowlist/);
+  assert.match((properties.thinking as { description: string }).description, /pi-hc\.subagent\.thinkingLevels/);
+  assert.match((properties.contextWindow as { description: string }).description, /pi-hc\.subagent\.contextWindow/);
 
   await assert.rejects(
     execute(pi, { action: 'spawn', description: 'missing thinking', prompt: 'p', model: ':high' }, { cwd: repo }),
@@ -290,7 +317,7 @@ test('subagent spawn/resume enforce pi-hc.maxThinking from Pi settings', async (
     getTerminal: async () => fakeChild(current.labels, sessionFile),
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
@@ -298,12 +325,12 @@ test('subagent spawn/resume enforce pi-hc.maxThinking from Pi settings', async (
     getSessionId: () => 'master-id',
     readinessTimeoutMs: 500,
   });
-  pi.settings['pi-hc'] = { maxThinking: 'turbo' };
+  setPiHc(pi, { maxThinking: 'turbo' });
   await assert.rejects(
     execute(pi, { action: 'spawn', description: 'bad config', prompt: 'p', thinking: 'high', model: 'magpie/model-x:high' }, { cwd: repo }),
     /Invalid pi-hc\.maxThinking/,
   );
-  pi.settings['pi-hc'] = { maxThinking: 'high' };
+  setPiHc(pi, { maxThinking: 'high' });
   await assert.rejects(
     execute(pi, { action: 'spawn', description: 'over ceiling', prompt: 'p', thinking: 'xhigh', model: 'magpie/model-x:xhigh' }, { cwd: repo }),
     /exceeds configured maximum "high"/,
@@ -317,12 +344,164 @@ test('subagent spawn/resume enforce pi-hc.maxThinking from Pi settings', async (
   assert.equal(runCalls.length, 1);
   assert.equal(runCalls[0]!.argv![runCalls[0]!.argv!.indexOf('--thinking') + 1], 'high');
 
-  pi.settings['pi-hc'] = { maxThinking: 'medium' };
+  setPiHc(pi, { maxThinking: 'medium' });
   await assert.rejects(
     execute(pi, { action: 'resume', taskId: allowed.details.taskId }, { cwd: repo }),
     /exceeds configured maximum "medium"/,
   );
   assert.equal(runCalls.length, 1, 'resume ceiling violation never creates a terminal');
+});
+
+test('subagent policy: missing or invalid effective config blocks spawn/fork/resume and asks to configure first', async (t) => {
+  const { home, repo, base } = setup(t);
+  const source = join(repo, 'source.jsonl');
+  writeFileSync(source, '{"type":"session","id":"source"}\n');
+  let runs = 0;
+  const retired: string[] = [];
+  const client = fakeCore({
+    run: async () => { runs += 1; return terminalInfo({ id: 't2', parent: 't0', labels: {} }); },
+    getTerminal: async () => fakeChild({}, join(repo, 'child.jsonl')),
+    send: async () => ({ turn: 1, status: 'submitted', started: true }),
+    kill: async (id) => { retired.push(`kill:${id}`); },
+    remove: async (id) => { retired.push(`remove:${id}`); },
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  const runtime = registerSubagentTool(pi as never, { client, env: base, extPath: '/ext.ts', getSessionId: () => 'master', readinessTimeoutMs: 500 });
+  const configurePrompt = /not configured.*Ask the user to configure.*pi-hc\.subagent/s;
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium' }, { cwd: repo }),
+    configurePrompt,
+  );
+  await assert.rejects(
+    execute(pi, { action: 'fork', description: 'x', prompt: 'p', thinking: 'medium', sessionFile: source }, { cwd: repo }),
+    configurePrompt,
+  );
+  await assert.rejects(
+    execute(pi, { action: 'resume', taskId: 'task-missing' }, { cwd: repo }),
+    configurePrompt,
+  );
+  appendHistory(preferredHistoryFile(home.path, repo), {
+    taskId: 'task-renew',
+    kind: 'task',
+    paneId: 'old-pane',
+    tabId: '',
+    workspaceId: '',
+    cwd: repo,
+    description: 'old task',
+    sessionFile: null,
+    launchCommand: [],
+    status: 'running',
+    createdAt: 1,
+  });
+  await assert.rejects(
+    runtime.renewChild(terminalInfo({ id: 'old-pane', parent: 't0', state: 'live' }), 'next', {}, { cwd: repo }),
+    configurePrompt,
+  );
+  assert.equal(runs, 0, 'missing policy never creates a terminal');
+  assert.deepEqual(retired, [], 'missing policy never kills/removes the old child before failing');
+
+  pi.settings['pi-hc'] = { subagent: 'bad' };
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium' }, { cwd: repo }),
+    /invalid pi-hc subagent policy in effective Pi settings.*pi-hc\.subagent must be an object.*Ask the user to fix the effective Pi settings/s,
+  );
+  pi.settings['pi-hc'] = { subagent: { models: ['magpie/model-x'] } };
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium' }, { cwd: repo }),
+    /invalid pi-hc subagent policy.*thinkingLevels is required/s,
+  );
+  assert.equal(runs, 0, 'invalid policy never creates a terminal');
+});
+
+test('subagent policy: effective settings override the system-level file and enforce model/thinking/contextWindow', async (t) => {
+  const { home, repo, base } = setup(t);
+  // A raw system-level file allowing an expensive model/thinking must lose to Pi's effective
+  // merged settings (project override), which is what pi.getSettings() exposes.
+  writeFileSync(join(home.path, 'settings.json'), JSON.stringify({
+    'pi-hc': { subagent: { models: ['magpie/expensive'], thinkingLevels: ['max'] } },
+  }));
+  const sessionFile = join(repo, 'policy-child.jsonl');
+  writeFileSync(sessionFile, '{}\n');
+  const runs: Array<Parameters<CoreClientLike['run']>[0]> = [];
+  let current = terminalInfo({ id: 't2', parent: 't0', labels: {} });
+  const client = fakeCore({
+    run: async (opts) => {
+      runs.push(opts);
+      current = terminalInfo({ id: 't2', parent: 't0', labels: { ...opts.labels } });
+      return current;
+    },
+    getTerminal: async () => fakeChild(current.labels, sessionFile),
+    send: async () => ({ turn: 1, status: 'submitted', started: true }),
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  pi.settings['pi-hc'] = {
+    subagent: {
+      model: 'magpie/cheap',
+      thinkingLevels: ['low', 'medium', 'high'],
+      contextWindow: 100_000,
+    },
+  };
+  registerSubagentTool(pi as never, { client, env: base, extPath: '/ext.ts', getSessionId: () => 'master', readinessTimeoutMs: 500 });
+  const ctx = { cwd: repo, model: { provider: 'magpie', id: 'expensive-parent' }, sessionManager: { getSessionDir: () => join(home.path, 'sessions') } };
+
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium', model: 'magpie/expensive' }, ctx),
+    /model "magpie\/expensive" is not allowed by pi-hc\.subagent policy; allowed models: magpie\/cheap/,
+  );
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'max', model: 'magpie/cheap' }, ctx),
+    /Thinking level "max" is not allowed by pi-hc\.subagent policy; allowed thinking levels: low, medium, high/,
+  );
+  await assert.rejects(
+    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'high', model: 'magpie/cheap', contextWindow: 200_000 }, ctx),
+    /contextWindow 200000 exceeds configured pi-hc\.subagent\.contextWindow limit 100000/,
+  );
+  assert.equal(runs.length, 0, 'policy violations never create a terminal');
+
+  const spawned = await execute(pi, { action: 'spawn', description: 'policy task', prompt: 'go', thinking: 'high' }, ctx);
+  assert.equal(runs.length, 1);
+  const argv = runs[0]!.argv!;
+  assert.equal(argv[argv.indexOf('--provider') + 1], 'magpie', 'policy default model replaces an unlisted parent model');
+  assert.equal(argv[argv.indexOf('--model') + 1], 'cheap');
+  assert.equal(runs[0]!.env!.PI_HC_CONTEXT_WINDOW, '100000', 'omitted contextWindow uses the configured default');
+  assert.equal(spawned.details.model, 'magpie/cheap');
+  assert.equal(spawned.details.thinking, 'high');
+  assert.equal(spawned.details.contextWindow, 100_000);
+  assertStructured(pi.tools.get('hc_agent')!, spawned);
+  const rows = readHistory(preferredHistoryFile(home.path, repo));
+  assert.equal(rows.at(-1)!.model, 'magpie/cheap');
+  assert.equal(rows.at(-1)!.contextWindow, 100_000);
+
+  const resumed = await execute(pi, { action: 'resume', taskId: spawned.details.taskId }, ctx);
+  assert.equal(runs.length, 2);
+  assert.equal(runs[1]!.env!.PI_HC_CONTEXT_WINDOW, '100000');
+  assert.equal(resumed.details.model, 'magpie/cheap');
+  assert.equal(resumed.details.thinking, 'high');
+  assertStructured(pi.tools.get('hc_agent')!, resumed);
+
+  appendHistory(preferredHistoryFile(home.path, repo), {
+    taskId: 'task-policy-bad',
+    kind: 'task',
+    paneId: 'old-pane',
+    tabId: '',
+    workspaceId: '',
+    cwd: repo,
+    description: 'stored disallowed',
+    sessionFile: null,
+    launchCommand: [],
+    model: 'magpie/expensive',
+    thinking: 'max',
+    contextWindow: 200_000,
+    status: 'running',
+    createdAt: 1,
+  });
+  await assert.rejects(
+    execute(pi, { action: 'resume', taskId: 'task-policy-bad' }, ctx),
+    /model "magpie\/expensive" is not allowed by pi-hc\.subagent policy/,
+  );
+  assert.equal(runs.length, 2, 'resume policy violation never creates a terminal');
 });
 
 test('subagent spawn: profile validation runs before any terminal side effect; profile args and identity are persisted', async (t) => {
@@ -340,7 +519,7 @@ test('subagent spawn: profile validation runs before any terminal side effect; p
     getTerminal: async () => fakeChild({}, join(repo, 's.jsonl')),
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
@@ -398,7 +577,7 @@ test('subagent spawn: allowedAgents scope restricts the agent argument', async (
     getTerminal: async () => fakeChild({}, join(repo, 's.jsonl')),
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
@@ -429,7 +608,7 @@ test('subagent spawn: readiness failure or send failure retires the terminal and
     read: async () => ({ text: 'booting', complete: true }),
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
@@ -480,7 +659,7 @@ test('subagent resume: restores profile args, resumes session, and refuses the m
     getTerminal: async () => fakeChild({}, sessionFile),
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
@@ -544,7 +723,7 @@ test('subagent fork uses pi --fork with full-session lineage, limits, and no mes
     send: async () => ({ turn: 1, status: 'submitted', started: true }),
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client, env: base, extPath: '/ext.ts', getSessionId: () => 'master', getSessionFile: () => source,
     readinessTimeoutMs: 500,
@@ -579,7 +758,7 @@ test('subagent list and help return structured content matching outputSchema', a
     getTerminal: async (id) => (id === 't0' ? self : id === 't2' ? child : null),
     listTerminals: async () => [self, child],
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, { client, env: base, extPath: '/ext.ts', getSessionId: () => 'master' });
   const tool = pi.tools.get('hc_agent')!;
 
@@ -593,6 +772,10 @@ test('subagent list and help return structured content matching outputSchema', a
   assert.match(help.content[0]!.text, /DeepSeek V4\.1 should use `high` only/);
   assert.match(help.content[0]!.text, /worktree — spawn\/fork accept/);
   assert.match(help.content[0]!.text, /resume.*reuses the recorded checkout/i);
+  assert.match(help.content[0]!.text, /Policy — Pi settings/);
+  assert.match(help.content[0]!.text, /project \.pi\/settings\.json overrides/i);
+  assert.match(help.content[0]!.text, /pi-hc\.subagent/);
+  assert.match(help.content[0]!.text, /ask the user to configure it first/i);
   assertStructured(tool, help);
 });
 
@@ -612,8 +795,8 @@ test('subagent depth-2 rejects but soft tree capacity warns and still spawns', a
     send: async () => ({ turn: 1, status: 'submitted', started: true }),
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const atCapacity = fakePi();
-  atCapacity.settings['pi-hc'] = { maxActiveSubagents: 1 };
+  const atCapacity = subagentPi();
+  setPiHc(atCapacity, { maxActiveSubagents: 1 });
   registerSubagentTool(atCapacity as never, {
     client, env: base, extPath: '/ext.ts', getSessionId: () => 'master', readinessTimeoutMs: 500,
   });
@@ -629,7 +812,7 @@ test('subagent depth-2 rejects but soft tree capacity warns and still spawns', a
   assert.ok(allowed.details.receipt, 'spawn still sends its initial prompt');
   assertStructured(atCapacity.tools.get('hc_agent')!, allowed);
 
-  const leaf = fakePi();
+  const leaf = subagentPi();
   registerSubagentTool(leaf as never, {
     client, env: base, extPath: '/ext.ts', getSessionId: () => 'master',
     getAgentLaunch: () => ({ depth: 2, maxDepth: 2 }),
@@ -682,7 +865,7 @@ test('subagent spawn worktree create binds cwd and Herdr workspace; resume retur
     },
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
@@ -810,7 +993,7 @@ test('subagent spawn worktree open reuses the workspace showing that checkout', 
     send: async () => ({ turn: 1, status: 'submitted', started: true }),
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
@@ -873,7 +1056,7 @@ test('subagent spawn worktree validates conflicts before git and rolls back fail
     },
     watchChildren: () => fakeWatch({ connected: false }),
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
@@ -937,7 +1120,7 @@ test('subagent spawn worktree returns prepare errors without spawning or rollbac
       return terminalInfo({ id: 't2', parent: 't0', labels: {} });
     },
   });
-  const pi = fakePi();
+  const pi = subagentPi();
   registerSubagentTool(pi as never, {
     client,
     env: base,
