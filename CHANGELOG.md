@@ -2,6 +2,12 @@
 
 pi shows the entries newer than your last seen version under "Extension Updates" after `pi update`.
 
+## [Unreleased]
+
+### Changed
+
+- TUI widget now folds direct-child lists to at most five visible agent rows (plus an `… +N more` overflow line). Rows sort working agents first, then by status priority (working, blocked, error, unknown, done, idle, finished), with longest elapsed runtime first within each status group. The summary header now includes status counts across all live children (e.g. `3 active agents · 7 subagents · 2 working · 1 blocked · 1 error · 2 done · 1 idle`).
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

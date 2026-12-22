@@ -36,6 +36,12 @@ export type WidgetPlacement = 'aboveEditor' | 'belowEditor';
 export const DEFAULT_WIDGET_PLACEMENT: WidgetPlacement = 'aboveEditor';
 /** Pi truncates string-array widgets at 10 lines: header + up to 9 rows, or 8 rows + overflow. */
 const MAX_WIDGET_LINES = 10;
+/** Fold larger child lists: keep at most five agent rows (plus header and overflow line). */
+export const AGENTS_WIDGET_MAX_ROWS = 5;
+const WIDGET_ROW_LIMIT = Math.min(AGENTS_WIDGET_MAX_ROWS, MAX_WIDGET_LINES - 2);
+/** Status display priority and stable summary order: working first, attention states next. */
+const WIDGET_STATUS_ORDER = ['working', 'blocked', 'error', 'unknown', 'done', 'idle', 'finished'] as const;
+const KNOWN_WIDGET_STATUSES = new Set<string>(WIDGET_STATUS_ORDER);
 
 export interface LiveChild extends FamilyTerminal {
   createdMs: number | null;
@@ -69,6 +75,65 @@ function metricsTarget(child: LiveChild): MetricsTarget {
 function isActiveChild(child: LiveChild): boolean {
   if (child.state === 'finished') return false;
   return child.status !== 'done' && child.status !== 'idle' && child.status !== 'error';
+}
+
+function widgetStatus(child: LiveChild): string {
+  return child.status ?? (child.state === 'finished' ? 'finished' : 'unknown');
+}
+
+function statusRank(status: string): number {
+  const rank = WIDGET_STATUS_ORDER.indexOf(status as (typeof WIDGET_STATUS_ORDER)[number]);
+  return rank >= 0 ? rank : WIDGET_STATUS_ORDER.length;
+}
+
+function childElapsedMs(child: LiveChild, metrics: AgentMetrics, nowMs: number): number | null {
+  const startMs = metrics.createdAtMs ?? child.createdMs;
+  if (startMs === null) return null;
+  return Math.max(0, elapsedEndMs(child, nowMs) - startMs);
+}
+
+/**
+ * Stable widget ordering: working agents first, then blocked/error/unknown/done/idle/finished;
+ * within a status, longest elapsed runtime first (null elapsed after timed rows).
+ */
+export function sortLiveChildrenForWidget(
+  children: readonly LiveChild[],
+  metricsByAddress?: ReadonlyMap<string, AgentMetrics>,
+  nowMs = Date.now(),
+): LiveChild[] {
+  return children
+    .map((child, index) => {
+      const metrics = metricsByAddress?.get(child.address) ?? baseAgentMetrics(metricsTarget(child));
+      return {
+        child,
+        index,
+        rank: statusRank(widgetStatus(child)),
+        elapsedMs: childElapsedMs(child, metrics, nowMs),
+      };
+    })
+    .sort((left, right) => {
+      if (left.rank !== right.rank) return left.rank - right.rank;
+      if (left.elapsedMs !== right.elapsedMs) {
+        if (left.elapsedMs === null) return 1;
+        if (right.elapsedMs === null) return -1;
+        return right.elapsedMs - left.elapsedMs;
+      }
+      return left.index - right.index;
+    })
+    .map((entry) => entry.child);
+}
+
+function widgetStatusCounts(children: readonly LiveChild[]): string[] {
+  const counts = new Map<string, number>();
+  for (const child of children) {
+    const status = widgetStatus(child);
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+  }
+  const ordered: string[] = [...WIDGET_STATUS_ORDER.filter((status) => counts.has(status))];
+  for (const status of [...counts.keys()].sort()) {
+    if (!KNOWN_WIDGET_STATUSES.has(status)) ordered.push(status);
+  }
+  return ordered.map((status) => `${counts.get(status) ?? 0} ${status}`);
 }
 
 /** Terminal display width: CJK/emoji count as two columns, combining marks as zero. */
@@ -133,29 +198,30 @@ export function formatAgentWidgetLines(
   nowMs = Date.now(),
 ): string[] | undefined {
   if (children.length === 0) return undefined;
-  const shown = children.length <= MAX_WIDGET_LINES - 1
-    ? children
-    : children.slice(0, MAX_WIDGET_LINES - 2);
+  const sorted = sortLiveChildrenForWidget(children, metricsByAddress, nowMs);
+  const shown = sorted.slice(0, WIDGET_ROW_LIMIT);
   const active = children.filter(isActiveChild).length;
-  const lines: string[] = [
-    `  ${active} active ${active === 1 ? 'agent' : 'agents'} · ${children.length} ${children.length === 1 ? 'subagent' : 'subagents'}`,
-  ];
+  const statusSummary = widgetStatusCounts(children);
+  const summary = [
+    `${active} active ${active === 1 ? 'agent' : 'agents'}`,
+    `${children.length} ${children.length === 1 ? 'subagent' : 'subagents'}`,
+    ...statusSummary,
+  ].join(' · ');
+  const lines: string[] = [`  ${summary}`];
 
   // Fixed-width columns keep rows comparable even when tasks/activities use CJK text.
   const rows = shown.map((child) => {
-    const status = child.status ?? (child.state === 'finished' ? 'finished' : 'unknown');
+    const status = widgetStatus(child);
     const taskLabel = truncateDisplay((child.task || child.name || '').trim(), MAX_TASK_COLUMN_WIDTH);
     const activity = child.activity?.trim() || '';
     const metrics = metricsByAddress?.get(child.address) ?? baseAgentMetrics(metricsTarget(child));
-    const elapsed = metrics.createdAtMs !== null
-      ? formatElapsed(Math.max(0, elapsedEndMs(child, nowMs) - metrics.createdAtMs))
-      : null;
+    const elapsed = childElapsedMs(child, metrics, nowMs);
     return [
       taskLabel,
       status,
       metrics.model ?? '',
       activity,
-      elapsed ?? '',
+      elapsed === null ? '' : formatElapsed(elapsed),
       `${metrics.turns} ${metrics.turns === 1 ? 'turn' : 'turns'}`,
       `${metrics.steps} ${metrics.steps === 1 ? 'step' : 'steps'}`,
       formatAgentTokenStats(metrics) ?? '',

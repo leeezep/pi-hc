@@ -55,16 +55,16 @@ const metrics = (over: Partial<AgentMetrics> = {}): AgentMetrics => ({
 test('formatAgentWidgetLines: FleetView-style summary and aligned static rows, model suffix, max lines and hidden when empty', () => {
   assert.equal(formatAgentWidgetLines([]), undefined);
   assert.deepEqual(formatAgentWidgetLines([child()], undefined, now), [
-    '  1 active agent · 1 subagent',
+    '  1 active agent · 1 subagent · 1 working',
     '    fix bug  working  1m05s  0 turns  0 steps',
   ]);
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: null, task: null, name: 'worker-1', createdMs: null, turn: 3 })], undefined, now),
-    ['  1 active agent · 1 subagent', '    worker-1  unknown  3 turns  0 steps'],
+    ['  1 active agent · 1 subagent · 1 unknown', '    worker-1  unknown  3 turns  0 steps'],
   );
   assert.deepEqual(
     formatAgentWidgetLines([child()], new Map<string, AgentMetrics>([['t2', metrics({ steps: 1 })]]), now),
-    ['  1 active agent · 1 subagent', '    fix bug  working  1m05s  0 turns  1 step'],
+    ['  1 active agent · 1 subagent · 1 working', '    fix bug  working  1m05s  0 turns  1 step'],
   );
 
   const full = new Map<string, AgentMetrics>([[
@@ -84,7 +84,7 @@ test('formatAgentWidgetLines: FleetView-style summary and aligned static rows, m
   assert.deepEqual(
     formatAgentWidgetLines([child({ createdMs: created + 55_000, activity: '正在读取 package.json' })], full, created + 175_000),
     [
-      '  1 active agent · 1 subagent',
+      '  1 active agent · 1 subagent · 1 working',
       '    fix bug  working  auto/deepseek-v4.1-flash  正在读取 package.json  2m00s  7 turns  12 steps  ↑3.2M ↓477k R58M CH99.7% 85.7%/384k (auto)',
     ],
   );
@@ -92,7 +92,7 @@ test('formatAgentWidgetLines: FleetView-style summary and aligned static rows, m
   // Completion freezes elapsed at the status change instead of counting idle time.
   assert.deepEqual(
     formatAgentWidgetLines([child({ status: 'done', statusMs: created + 120_000 })], undefined, created + 600_000),
-    ['  0 active agents · 1 subagent', '    fix bug  done  2m00s  0 turns  0 steps'],
+    ['  0 active agents · 1 subagent · 1 done', '    fix bug  done  2m00s  0 turns  0 steps'],
   );
   assert.deepEqual(
     formatAgentWidgetLines(
@@ -100,14 +100,48 @@ test('formatAgentWidgetLines: FleetView-style summary and aligned static rows, m
       undefined,
       created + 600_000,
     ),
-    ['  0 active agents · 1 subagent', '    fix bug  done  30s  0 turns  0 steps'],
+    ['  0 active agents · 1 subagent · 1 done', '    fix bug  done  30s  0 turns  0 steps'],
   );
 
   const many = Array.from({ length: 11 }, (_, index) => child({ address: `t${index + 2}` }));
   const lines = formatAgentWidgetLines(many, undefined, now)!;
-  assert.equal(lines.length, 10);
-  assert.equal(lines.at(-1), '  … +3 more');
-  assert.equal(lines.filter((line) => line.startsWith('    fix bug  ')).length, 8);
+  assert.equal(lines.length, 7);
+  assert.equal(lines[0], '  11 active agents · 11 subagents · 11 working');
+  assert.equal(lines.at(-1), '  … +6 more');
+  assert.equal(lines.filter((line) => line.startsWith('    fix bug  ')).length, 5);
+});
+
+test('formatAgentWidgetLines: sorts working first and longest runtime first, folds after five rows, and counts every status in the header', () => {
+  const rows = [
+    child({ address: 't2', task: 'done-old', status: 'done', createdMs: now - 600_000, statusMs: now - 50_000 }),
+    child({ address: 't3', task: 'work-new', status: 'working', createdMs: now - 60_000 }),
+    child({ address: 't4', task: 'work-old', status: 'working', createdMs: now - 300_000 }),
+    child({ address: 't5', task: 'blocked-task', status: 'blocked', createdMs: now - 10_000 }),
+    child({ address: 't6', task: 'idle-task', status: 'idle', createdMs: now - 20_000, statusMs: now - 5_000 }),
+    child({ address: 't7', task: 'error-task', status: 'error', createdMs: now - 400_000, statusMs: now - 100_000 }),
+    child({ address: 't8', task: 'done-short', status: 'done', createdMs: now - 80_000, statusMs: now - 10_000 }),
+  ];
+  const lines = formatAgentWidgetLines(rows, undefined, now)!;
+  assert.equal(lines.length, 7, 'header + five agent rows + overflow line');
+  assert.equal(lines[0], '  3 active agents · 7 subagents · 2 working · 1 blocked · 1 error · 2 done · 1 idle');
+  const visible = lines.slice(1, -1).map((line) => rows.find((entry) => line.includes(entry.task!))?.task);
+  assert.deepEqual(visible, ['work-old', 'work-new', 'blocked-task', 'error-task', 'done-old']);
+  assert.equal(lines.at(-1), '  … +2 more');
+  assert.equal(lines.some((line) => line.includes('done-short') || line.includes('idle-task')), false);
+
+  const finished = formatAgentWidgetLines([child({ state: 'finished', status: null })], undefined, now)!;
+  assert.equal(finished[0], '  0 active agents · 1 subagent · 1 finished');
+});
+
+test('formatAgentWidgetLines: six working agents keep the five longest-running ones', () => {
+  const rows = [60_000, 10_000, 50_000, 20_000, 40_000, 30_000].map((age, index) =>
+    child({ address: `t${index + 2}`, task: `work-${age}`, createdMs: now - age }));
+  const lines = formatAgentWidgetLines(rows, undefined, now)!;
+  assert.equal(lines[0], '  6 active agents · 6 subagents · 6 working');
+  const visible = lines.slice(1, -1).map((line) => rows.find((entry) => line.includes(entry.task!))?.task);
+  assert.deepEqual(visible, ['work-60000', 'work-50000', 'work-40000', 'work-30000', 'work-20000']);
+  assert.equal(lines.at(-1), '  … +1 more');
+  assert.equal(lines.some((line) => line.includes('work-10000')), false);
 });
 
 test('formatAgentWidgetLines: fixed two-space column gaps align rows including CJK display widths', () => {
@@ -120,9 +154,9 @@ test('formatAgentWidgetLines: fixed two-space column gaps align rows including C
     ['t100', metrics({ model: 'kimi3.1pro', turns: 12, steps: 345 })],
   ]);
   assert.deepEqual(formatAgentWidgetLines(rows, byAddress, now), [
-    '  1 active agent · 2 subagents',
-    '    short        done     auto/deepseek-v4.1-flash            1m05s  1 turn    2 steps',
+    '  1 active agent · 2 subagents · 1 working · 1 done',
     '    longer-task  working  kimi3.1pro                正在思考  1m05s  12 turns  345 steps',
+    '    short        done     auto/deepseek-v4.1-flash            1m05s  1 turn    2 steps',
   ]);
 });
 
@@ -133,14 +167,14 @@ test('formatAgentWidgetLines: task replaces address in the first column and long
     child({ address: 't998', task: '中文任务名称非常非常非常非常非常长需要省略' }),
   ], undefined, now);
   assert.deepEqual(lines, [
-    '  2 active agents · 2 subagents',
+    '  2 active agents · 2 subagents · 2 working',
     '    this-task-name-is-way-t…  working  1m05s  0 turns  0 steps',
     '    中文任务名称非常非常非…   working  1m05s  0 turns  0 steps',
   ]);
   assert.ok(lines!.every((line) => !line.includes('t999') && !line.includes('t998')), 'addresses are not rendered');
   assert.ok(lines![1]!.includes('…'));
   assert.deepEqual(formatAgentWidgetLines([child({ address: 't997', task: null, name: null })], undefined, now), [
-    '  1 active agent · 1 subagent',
+    '  1 active agent · 1 subagent · 1 working',
     '    working  1m05s  0 turns  0 steps',
   ]);
 });
@@ -252,7 +286,7 @@ test('registerAgentsWidget renders session metrics aboveEditor by default, hides
   assert.equal(widgets.at(-1)?.key, AGENTS_WIDGET_KEY);
   assert.equal(widgets.at(-1)?.placement, 'aboveEditor');
   assert.deepEqual(widgets.at(-1)?.content, [
-    '  1 active agent · 1 subagent',
+    '  1 active agent · 1 subagent · 1 working',
     '    task one  working  auto/deepseek-v4.1-flash  正在读取 package.json  1m05s  1 turn  0 steps  ↑1.0k ↓100 R99k CH99.0% 39.1%/256k (auto)',
   ]);
   assert.equal(listCalls, 0, 'a connected shared watch supplies terminal snapshots without terminal.list polling');
@@ -272,7 +306,7 @@ test('registerAgentsWidget renders session metrics aboveEditor by default, hides
   terminals = [terminalInfo({ id: 't3', parent: 't0', status: 'idle', createdMs: created + 5_000, statusMs: created + 10_000, labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE, 'pihc.task': 'idle task' } })];
   await runtime.refresh();
   assert.deepEqual(widgets.at(-1)?.content, [
-    '  0 active agents · 1 subagent',
+    '  0 active agents · 1 subagent · 1 idle',
     '    idle task  idle  5s  0 turns  0 steps',
   ]);
 
