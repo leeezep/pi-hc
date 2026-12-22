@@ -1,6 +1,6 @@
 {
   "name": "pi-hc",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "pi-hc: lightweight Pi extension for local herdr-core (hc) agents — subagents, hc PTY messaging, profiles and transcript reading",
   "license": "MIT",
   "type": "module",
