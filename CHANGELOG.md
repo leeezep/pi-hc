@@ -8,6 +8,10 @@ pi shows the entries newer than your last seen version under "Extension Updates"
 
 - TUI widget now folds direct-child lists to at most five visible agent rows (plus an `… +N more` overflow line). Rows sort working agents first, then by status priority (working, blocked, error, unknown, done, idle, finished), with longest elapsed runtime first within each status group. The summary header now includes status counts across all live children (e.g. `3 active agents · 7 subagents · 2 working · 1 blocked · 1 error · 2 done · 1 idle`).
 
+### Fixed
+
+- Per-subagent `contextWindow` overrides no longer reset an explicit `--thinking` level: the worker's `session_start` handler saves the current thinking level before cloning the model with `pi.setModel` and restores it afterwards (hosts without the thinking-level APIs skip the restore).
+
 ## [0.7.0] - 2026-12-22
 
 ### Added
