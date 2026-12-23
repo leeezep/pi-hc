@@ -61,3 +61,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## OpenTelemetry JavaScript
+
+- Packages: `@opentelemetry/api`, `@opentelemetry/core`, `@opentelemetry/sdk-trace-base`, `@opentelemetry/resources`, `@opentelemetry/semantic-conventions`, `@opentelemetry/otlp-transformer`
+- Repository: https://github.com/open-telemetry/opentelemetry-js
+- License: Apache-2.0
+
+These packages are used at runtime to create OpenTelemetry spans and serialize them to OTLP/JSON.

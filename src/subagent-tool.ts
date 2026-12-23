@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { dirname, join, resolve as pathResolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Type } from 'typebox';
 import { loadAgentDefinitions, type AgentProfile } from '@johnnywu/pi-agent-profiles';
 import {
@@ -22,7 +23,7 @@ import {
 import { CONTEXT_WINDOW_ENV, parseContextWindow } from './context-window.ts';
 import type { CoreClientLike, CoreEnv, TerminalInfo } from './core-client.ts';
 import { delegationEnv } from './delegation-core.ts';
-import { loadFamily } from './family-core.ts';
+import { loadFamily, HARNESS_LABEL_KEY } from './family-core.ts';
 import {
   appendHistory,
   latestGeneration,
@@ -51,12 +52,23 @@ import {
 } from './thinking.ts';
 import {
   assertPolicyThinking,
+  evaluateExternalPolicySettings,
   evaluateSubagentPolicySettings,
+  resolveExternalSpawnPolicyModel,
   resolvePolicyContextWindow,
   resolveResumePolicyModel,
   resolveResumePolicyThinking,
   resolveSpawnPolicyModel,
+  type ExternalSubagentPolicy,
+  type SubagentPolicy,
 } from './subagent-policy.ts';
+import {
+  buildExternalHarnessPrompt,
+  externalLaunchArgv,
+  PI_HARNESS_ID,
+  type HarnessDefinition,
+} from './harness.ts';
+import { prepareHarnessLaunch, resolveHarness } from './harness-plugins.ts';
 import { toolError } from './tool-error.ts';
 import {
   configuredMaxDepth,
@@ -82,6 +94,7 @@ import {
 } from './transcript-core.ts';
 import { HC_AGENT_OUTPUT_SCHEMA } from './output-schemas.ts';
 import { swallow } from './swallow.ts';
+import { instrumentToolDefinition, type TelemetryContext } from './telemetry-store.ts';
 import {
   createWorktreeManager,
   freshHerdrId,
@@ -94,9 +107,17 @@ import {
 
 type ToolParams = Record<string, unknown> | undefined;
 
+const SETTINGS_SCRIPT_PATH = fileURLToPath(new URL('../bin/pi-hc-settings.mjs', import.meta.url));
+
 const SUBAGENT_DESCRIPTION =
-  'hc_agent (works with Herdr): delegate a self-contained task to a Pi worker in a herdr-core child terminal (separate context; a human can watch or talk to it in the Herdr app). '
-  + 'Actions: spawn | resume | fork | list | help. System policy is REQUIRED: configure allowed subagent `models` (or `model`), `thinkingLevels`, and optional `contextWindow` under `pi-hc.subagent` in Pi settings (system-level ~/.pi/agent/settings.json; project `.pi/settings.json` overrides it when present). If the policy is missing, hc_agent fails before spawning and you must ask the user to configure it first (the user can run the /pi-hc-settings slash command in Pi\'s input box to configure it interactively). Explicit profile/model or thinking choices outside the allowlists are rejected; an omitted model uses an allowed configured model, and a configured contextWindow is the default and maximum. For spawn and fork, `thinking` is REQUIRED: always pass the worker reasoning level explicitly (off/minimal/low/medium/high/xhigh/max) as a top-level argument; never omit it or rely on the parent or profile default. Use low only for simple recon, lookups, or mechanical work; medium or high for ordinary delegated execution and focused review (for example DeepSeek V4.1 should use high only); use xhigh or max only for very strong tasks that need architecture design, planning, or research/learning. Optional model selects the worker model; a legacy :level suffix is accepted only when it matches the required thinking value. Optional contextWindow overrides the selected model\'s context window (tokens) for the child and its compaction/usage stats. The initial prompt and all replies go through hc PTY send; the worker reports back with hc_agents action send. '
+  'hc_agent (works with Herdr): delegate a self-contained task to a worker in a herdr-core child terminal (separate context; a human can watch or talk to it in the Herdr app). '
+  + 'Actions: spawn | resume | fork | list | help. '
+  + 'Agent harnesses: harness "pi" (default) is the first-class Pi worker: full Pi policy, profiles, required explicit thinking, contextWindow, usage/notices, resume/fork and renew. '
+  + 'Other harnesses are second-class external agents supplied by harness plugins configured in Pi settings pi-hc.harnessPlugins or PI_HC_HARNESS_PLUGINS (plugin modules or JSON configs define run argv, optional model flag/discovery, readiness and prepareLaunch); they support simple terminal interaction, optional per-harness model allowlists, and receive a prompt explaining they can use hc directly (hc ls/send/read/wait) to coordinate with the parent or other agents. External harnesses do not support thinking/contextWindow/agent profiles/maxTurns/maxSteps/fork/resume/renew. '
+  + 'Per-harness policy lives under `pi-hc.subagent.harnesses.<harness>` in Pi settings (system-level ~/.pi/agent/settings.json; project .pi/settings.json overrides it when present); the legacy flat `pi-hc.subagent.models/thinkingLevels/contextWindow` shape is no longer supported (breaking change). '
+  + 'For the pi harness the policy is REQUIRED: `pi-hc.subagent.harnesses.pi` must define allowed `models` (or `model`), `thinkingLevels`, and optional `contextWindow`. Missing or invalid policy fails before spawning. Configure it yourself ONLY through the bundled script `node bin/pi-hc-settings.mjs` (never edit Pi settings files directly; see promptGuidelines for the absolute script path and commands), or ask the user to configure it first (the user can run the `/pi-hc-settings` slash command in Pi\'s input box to configure it interactively; harnesses can be switched in the menu). '
+  + 'For plugin-provided external harnesses `models` is optional; an absent entry launches the plugin `run` command unchanged and rejects explicit `model` arguments, while a configured allowlist enforces and defaults to its first model. '
+  + 'For pi spawn and fork, `thinking` is REQUIRED: always pass the worker reasoning level explicitly (off/minimal/low/medium/high/xhigh/max) as a top-level argument; never omit it or rely on the parent or profile default. Use low only for simple recon, lookups, or mechanical work; medium or high for ordinary delegated execution and focused review (for example DeepSeek V4.1 should use high only); use xhigh or max only for very strong tasks that need architecture design, planning, or research/learning. Optional model selects the worker model; a legacy :level suffix is accepted only for pi and only when it matches the required thinking value. Optional contextWindow (pi only) overrides the selected model\'s context window (tokens) for the child and its compaction/usage stats. The initial prompt and all replies go through hc PTY send; Pi workers report back with hc_agents action send, while external harnesses use hc directly. '
   + 'Spawn/fork can also create or open a git worktree of the current repo and bind the worker cwd to that checkout (placed in its Herdr workspace): pass worktree "create" with optional worktree_branch/worktree_base/worktree_path, or worktree "open" with exactly one of worktree_branch/worktree_path. '
   + 'Use hc_agents action read/list/stop/rm/renew to supervise children. Workers can coordinate with sibling workers via hc_agents action list + hc_agents action send, but siblings cannot read each other\'s transcripts with hc_agents action read. You (the master) decide whether the task needs a sibling\'s direct children; if so, state the route in the worker prompt because those workers are outside the child\'s family view. '
   + 'Active-subagent capacity is a soft advisory (default 8 live descendants in the top-level root tree; the root does not consume a slot). Exceeding it never blocks spawn/resume/fork: the tool returns a warning so the agent can inform the user and decide whether to continue; an explicit user request at the root to create more workers must still be honored.';
@@ -105,25 +126,26 @@ const SUBAGENT_MANUAL = [
   '',
   'Works with Herdr: spawn runs the worker in a herdr-core child terminal and the Herdr app lists it under this agent (or in the requested tab); status is reported through hc/OSC 7501, and messages use hc terminal.send.',
   '',
-  'spawn — starts a Pi worker in a child terminal (parent = this terminal). `prompt` is the complete task; `description` labels the terminal (pihc.task) and the TUI widget. REQUIRED `thinking` selects the worker reasoning level explicitly (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`) and must be passed top-level on spawn/fork; there is no parent/profile fallback. Use low only for simple recon, lookups, or mechanical work; medium or high for ordinary delegated execution and focused review; xhigh or max only for very strong tasks that need architecture design, planning, or research/learning. For example, DeepSeek V4.1 should use `high` only — do not default to `max`. Optional `agent` selects a Markdown profile from ~/.pi/agent/agents or .pi/agents (fields: name, description, models, thinking, thinkingLevels, tools, skills, allowedAgents, maxDepth, systemPrompt, debug). Optional `cwd` targets an existing directory; default is this session cwd. `tab` places the child in a named app tab (`main` = your tab); omit it to keep it as a sub-agent row under your agent. Optional `model` selects the worker model; a legacy `:off`…`:max` suffix (`provider/model:high` or `:high`) is accepted only when it matches `thinking`. `pi-hc.maxThinking` in Pi settings caps the effective thinking level and rejects launches above it. Optional `contextWindow` (positive integer tokens) overrides the child model\'s context window for compaction and usage stats. Model, thinking and contextWindow are persisted in history and restored on resume.',
+  'harness — select the agent harness. `pi` (default) is the first-class Pi worker with full pi-hc features. Other harnesses are second-class external agents defined by harness plugins configured in `pi-hc.harnessPlugins` or `PI_HC_HARNESS_PLUGINS` (plugin modules or JSON configs declare run, optional model support, readiness and launch preparation); pi-hc launches their run argv in a child terminal and sends the task via hc terminal.send once the plugin-defined readiness condition is met. External prompts include a pi-hc section explaining the agent can use hc directly (`hc ls`, `hc send <address> "<message>"`, `hc read`, `hc wait`) including reporting to the parent address; pi-hc tools are not available in external harnesses. External harnesses reject `agent`, `thinking`, `contextWindow`, `maxTurns`, `maxSteps`, `fork`, `resume`, and `renew`.',
   '',
-  'Policy — Pi settings (system-level ~/.pi/agent/settings.json; project .pi/settings.json overrides it when present) must define pi-hc.subagent before spawn/fork/resume: models (non-empty array of exact provider/model ids; model as a single-string shorthand), thinkingLevels (non-empty array of off/minimal/low/medium/high/xhigh/max allowed for explicit requests), and optional contextWindow (positive integer tokens: used by default when omitted and enforced as the maximum). Missing or invalid policy fails before any terminal is created with instructions to ask the user to configure it first; the user can also run the `/pi-hc-settings` slash command in Pi\'s input box to configure models, thinking levels and contextWindow interactively. Explicit profile/model and thinking choices must be in the allowlists; an omitted model uses the allowed parent model if listed, otherwise the first configured model; resume enforces the stored policy values and falls back to the first allowed model/thinking level only for legacy rows without them.',
+  'spawn — starts a worker in a child terminal (parent = this terminal). `prompt` is the complete task; `description` labels the terminal (pihc.task) and the TUI widget. For the pi harness, REQUIRED `thinking` selects the worker reasoning level explicitly (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`) and must be passed top-level on spawn/fork; there is no parent/profile fallback. Use low only for simple recon, lookups, or mechanical work; medium or high for ordinary delegated execution and focused review; xhigh or max only for very strong tasks that need architecture design, planning, or research/learning. For example, DeepSeek V4.1 should use `high` only — do not default to `max`. Optional `agent` selects a Markdown profile from ~/.pi/agent/agents or .pi/agents (fields: name, description, models, thinking, thinkingLevels, tools, skills, allowedAgents, maxDepth, systemPrompt, debug; pi only). Optional `cwd` targets an existing directory; default is this session cwd. `tab` places the child in a named app tab (`main` = your tab); omit it to keep it as a sub-agent row under your agent. Optional `model` selects the worker model (pi or a plugin-configured external harness with model support); for pi a legacy `:off`…`:max` suffix (`provider/model:high` or `:high`) is accepted only when it matches `thinking`. `pi-hc.maxThinking` in Pi settings caps the effective pi thinking level and rejects launches above it. Optional `contextWindow` (positive integer tokens; pi only) overrides the child model\'s context window for compaction and usage stats. Model, thinking and contextWindow are persisted in history and restored on resume for pi.',
+  '',
+  'Policy — Pi settings (system-level ~/.pi/agent/settings.json; project .pi/settings.json overrides it when present) use the per-harness shape `pi-hc.subagent.harnesses.<harness>`; the legacy flat `pi-hc.subagent.models/thinkingLevels/contextWindow` shape is a breaking change and is rejected. For harness `pi`: `models` (non-empty array of exact provider/model ids; `model` single-string shorthand), `thinkingLevels` (non-empty array of off/minimal/low/medium/high/xhigh/max), and optional `contextWindow` (positive integer tokens: default and maximum) are required. Missing or invalid pi policy fails before any terminal is created. Never edit Pi settings files directly: configure it yourself only by running the bundled script with node (`node bin/pi-hc-settings.mjs show`, `node bin/pi-hc-settings.mjs set harness=pi model=<provider/model> thinking=<level> [context=<tokens|none>]`; use `--scope system|project` to select the file; if the current Pi session has not reloaded the saved settings, tell the user to run /reload), or ask the user to configure it first. The user can also run `/pi-hc-settings` in Pi\'s input box to configure per-harness policy interactively (the wizard can switch harnesses; Pi shows thinking/contextWindow, external harnesses show model allowlists). Explicit profile/model and thinking choices must be in the allowlists; an omitted pi model uses the allowed parent model if listed, otherwise the first configured model; resume enforces stored policy values and falls back to the first allowed model/thinking level only for legacy rows without them. For a plugin-provided external harness, `models` (or `model`) is optional: when set it allowlists and defaults the model (passed to the plugin model flag); when absent the plugin `run` command is used unchanged and explicit `model` arguments are rejected. thinking/contextWindow are pi-only and rejected under external harness sections.',
   '',
   'worktree — spawn/fork accept `worktree: "create"` or `"open"`. "create" checks out `worktree_branch` (new branch from `worktree_base`/HEAD, default `pihc/<task>-<id>`) at `worktree_path` (default `<herdr app worktrees.directory>/<repo>/<branch>`, falling back to `~/.herdr/worktrees`) and binds the worker cwd there. "open" attaches to an existing checkout of this repo by `worktree_branch` or `worktree_path`. The worker is placed in its own Herdr workspace (or a new tab in the workspace already showing the opened checkout). `cwd` and `tab` cannot be combined with `worktree`; `resume` reuses the recorded checkout and Herdr space.',
   '',
-  'The tool returns once the prompt has been typed into the child through hc terminal.send. The worker receives it as a <hc from="..."> message. Instruct it (or let the delegation section tell it) to send its final report with hc_agents action send; the parent also receives automatic pi-hc notices for child errors, blocked dialogs, aborts, silent completions and stalls (core blocked/error/exit notes may also arrive in terminal input). Read a child with hc_agents action read; send follow-ups with hc_agents action send; interrupt/kill/remove with hc_agents action stop/rm; restart it with hc_agents action renew.',
+  'The tool returns once the prompt has been typed into the child through hc terminal.send. The worker receives it as a <hc from="..."> message. Pi workers send their final report with hc_agents action send; external harnesses are instructed in their injected prompt to use `hc send <parent-address> "<message>"` directly (and can inspect/message other terminals with `hc ls` / `hc read` / `hc send`). The parent also receives automatic pi-hc notices for Pi child errors, blocked dialogs, aborts, silent completions and stalls (core blocked/error/exit notes may also arrive in terminal input). Read a child with hc_agents action read; send follow-ups with hc_agents action send; interrupt/kill/remove with hc_agents action stop/rm; restart a Pi child with hc_agents action renew.',
   '',
-  'Worker coordination — workers see siblings with hc_agents action list and can message them with hc_agents action send; hc_agents action read cannot read a sibling transcript (only direct children and peers). A sibling\'s direct children are outside a worker\'s family view: decide from the user task whether that coordination is needed, and if so state the route in the worker prompt.',
+  'Worker coordination — Pi workers see siblings with hc_agents action list and can message them with hc_agents action send; hc_agents action read cannot read a sibling transcript (only direct children and peers). A sibling\'s direct children are outside a worker\'s family view: decide from the user task whether that coordination is needed, and if so state the route in the worker prompt. External harnesses use the hc CLI directly instead of pi-hc tools.',
   '',
   'Capacity — pi-hc.maxActiveSubagents (default 8, PI_HC_MAX_ACTIVE_SUBAGENTS override) is a soft advisory shared by all agents in the top-level root tree; the root is not counted. At or above the soft limit, spawn/resume/fork still succeed and include a capacity warning. Tell the user and decide whether further delegation is appropriate; do not refuse an explicit root user request to create more agents.',
   '',
-  'resume — `taskId`: revive a collected task from the history ledger in a new child terminal (pi --session); profile tools/context flags are restored from the launch identity. Refuses if the master session itself or if the profile definition changed after spawn.',
+  'resume — `taskId`: revive a collected Pi task from the history ledger in a new child terminal (pi --session); profile tools/context flags are restored from the launch identity. Refuses if the master session itself, if the profile definition changed after spawn, or if the task used an external harness.',
   '',
   'list — live direct children with address, status, task and session file. Use `hc_agents action list` for the full local family (parent, siblings, peers).',
   '',
   'History rows live under ~/.pi/agent/pi-hc/history/<cwd>/history.jsonl.',
 ].join('\n');
-
 function capacityDetails(reservation: CapacityReservation) {
   return {
     root: reservation.root,
@@ -187,6 +209,7 @@ function historyRow(opts: {
   cwd: string;
   description: string;
   sessionFile: string | null;
+  harness?: string;
   launchCommand: string[];
   agentProfile?: AgentLaunch;
   createdAt: number;
@@ -211,6 +234,7 @@ function historyRow(opts: {
     cwd: opts.cwd,
     description: opts.description,
     sessionFile: opts.sessionFile,
+    ...(opts.harness ? { harness: opts.harness } : {}),
     launchCommand: opts.launchCommand,
     ...(opts.slug ? { slug: opts.slug } : {}),
     ...(opts.tabName ? { tabName: opts.tabName } : {}),
@@ -241,8 +265,13 @@ export interface SubagentToolDeps {
   getAgentLaunch?: () => AgentScope | undefined;
   /** Readiness wait override for tests. */
   readinessTimeoutMs?: number;
+  /** Harness plugin loading/launch environment override for tests. */
+  harnessEnv?: NodeJS.ProcessEnv;
+  /** CWD used to resolve relative harness plugin paths (defaults to the task cwd). */
+  harnessCwd?: string;
   /** Git worktree manager override for tests. */
   worktreeManager?: WorktreeManager;
+  telemetry?: TelemetryContext;
 }
 
 export interface RenewedChildResult {
@@ -336,35 +365,70 @@ export function registerSubagentTool(
       const rawTab = typeof params.tab === 'string' && params.tab.trim() ? params.tab.trim() : null;
       if (rawTab) return toolError('Error: `tab` cannot be combined with `worktree`; the worker is placed in its Herdr worktree workspace.');
     }
-    const loadedPolicy = evaluateSubagentPolicySettings(pi.getSettings?.());
-    if (!loadedPolicy.ok) return toolError(loadedPolicy.message);
-    const subagentPolicy = loadedPolicy.policy;
+
+    if (params.harness !== undefined && (typeof params.harness !== 'string' || !params.harness.trim())) {
+      return toolError('Error: `harness` must be a non-empty string (for example "pi" or a plugin-configured external harness id).');
+    }
+    const harnessId = typeof params.harness === 'string' && params.harness.trim() ? params.harness.trim() : PI_HARNESS_ID;
+    const harnessEnv = deps.harnessEnv ?? process.env;
+    const harnessCwd = deps.harnessCwd ?? masterCwd;
+    let harness: HarnessDefinition;
     try {
-      contextWindow = resolvePolicyContextWindow(subagentPolicy, contextWindow);
+      const resolved = resolveHarness(harnessId, {
+        settings: pi.getSettings?.(),
+        env: harnessEnv,
+        cwd: harnessCwd,
+      });
+      if (!resolved.ok) return toolError(`Error: ${resolved.error}`);
+      harness = resolved.harness;
     } catch (error) {
       return toolError(`Error: ${(error as Error).message}`);
     }
-    let masterModel: string | null = null;
-    if (toolCtx && typeof toolCtx === 'object') {
-      const model = 'model' in toolCtx ? toolCtx.model : null;
-      if (model && typeof model === 'object' && 'id' in model && typeof model.id === 'string' && model.id) {
-        const provider = 'provider' in model && typeof model.provider === 'string' ? model.provider : '';
-        masterModel = provider ? `${provider}/${model.id}` : model.id;
+    const piHarness = harness.kind === PI_HARNESS_ID;
+    const rawAgent = typeof params.agent === 'string' ? params.agent.trim() : '';
+    const rawThinkingValue = params.thinking;
+
+    if (!piHarness) {
+      if (resultAction === 'fork' || typeof params._forkFile === 'string') {
+        return toolError('Error: `fork` is only supported for the pi harness.');
+      }
+      if (rawAgent) return toolError('Error: `agent` profiles are only supported for the pi harness.');
+      if (rawThinkingValue !== undefined && rawThinkingValue !== null && rawThinkingValue !== '') {
+        return toolError(`Error: \`thinking\` is only supported for the pi harness; external harness "${harness.id}" uses its plugin launch defaults.`);
+      }
+      if (rawContextWindow !== undefined && rawContextWindow !== null && rawContextWindow !== '') {
+        return toolError('Error: `contextWindow` is only supported for the pi harness.');
+      }
+      const hasLimits = (params.maxTurns !== undefined && params.maxTurns !== null && params.maxTurns !== '')
+        || (params.maxSteps !== undefined && params.maxSteps !== null && params.maxSteps !== '');
+      if (hasLimits) return toolError('Error: `maxTurns`/`maxSteps` are only supported for the pi harness.');
+      if (typeof params.sessionFile === 'string' && params.sessionFile.trim()) {
+        return toolError('Error: `sessionFile` is only supported for the pi harness.');
       }
     }
-    const rawThinkingParam = typeof params.thinking === 'string' ? params.thinking.trim() : '';
-    if (!rawThinkingParam) {
-      return toolError(
-        'Error: `thinking` is required for hc_agent spawn/fork. Pass an explicit top-level level: '
-        + 'low only for simple recon/lookups/mechanical work; medium or high for ordinary delegated execution and focused review '
-        + '(DeepSeek V4.1: high only); xhigh or max only for very strong architecture design, planning, or research/learning tasks.',
-      );
+
+    const rawModelParam = typeof params.model === 'string' ? params.model.trim() : '';
+    if (params.model !== undefined && (typeof params.model !== 'string' || rawModelParam === '')) {
+      return toolError('Error: `model` must be a non-empty string');
     }
-    if (!isThinkingLevel(rawThinkingParam)) {
-      return toolError(`Error: Invalid thinking level "${rawThinkingParam}". Supported levels: ${THINKING_LEVELS.join(', ')}.`);
+
+    let subagentPolicy: SubagentPolicy | undefined;
+    let externalPolicy: ExternalSubagentPolicy | undefined;
+    if (piHarness) {
+      const loadedPolicy = evaluateSubagentPolicySettings(pi.getSettings?.(), { scriptPath: SETTINGS_SCRIPT_PATH });
+      if (!loadedPolicy.ok) return toolError(loadedPolicy.message);
+      subagentPolicy = loadedPolicy.policy;
+      try {
+        contextWindow = resolvePolicyContextWindow(subagentPolicy, contextWindow);
+      } catch (error) {
+        return toolError(`Error: ${(error as Error).message}`);
+      }
+    } else {
+      const loadedPolicy = evaluateExternalPolicySettings(pi.getSettings?.(), harness.id, { scriptPath: SETTINGS_SCRIPT_PATH });
+      if (!loadedPolicy.ok) return toolError(loadedPolicy.message);
+      externalPolicy = loadedPolicy.policy;
     }
-    const requestedThinking: ThinkingLevel = rawThinkingParam;
-    const rawAgent = typeof params.agent === 'string' ? params.agent.trim() : '';
+
     let fallbackMaxDepth: number;
     let maxActive: number;
     try {
@@ -379,84 +443,139 @@ export function registerSubagentTool(
       return toolError(`Error: delegation depth ${policy.depth} cannot spawn beyond maxDepth ${policy.maxDepth}.`);
     }
     const scoped = { ...scope, maxDepth: policy.maxDepth };
-    if (scope.allowedAgents && (!rawAgent || !scope.allowedAgents.includes(rawAgent))) {
-      return toolError(`Error: choose an allowed agent: ${scope.allowedAgents.join(', ') || '(none)'}.`);
-    }
+
+    let model: string | null = null;
+    let thinking: ThinkingLevel | null = null;
+    let profileArgs: string[] = [];
+    let agentProfile: AgentLaunch | undefined;
     let profile: AgentProfile | undefined;
-    if (rawAgent) {
-      const { agents, warnings } = await loadAgentDefinitions({ cwd: masterCwd });
-      profile = agents.find((candidate) => candidate.name === rawAgent);
-      if (!profile) {
-        const available = agents
-          .filter(({ name }) => !scope.allowedAgents || scope.allowedAgents.includes(name))
-          .map(({ name, description: desc }) => (desc ? `${name} (${desc})` : name))
-          .sort()
-          .join(', ');
-        const warningText = warnings.map(({ filePath, message }) => `\n${filePath}: ${message}`).join('');
-        return toolError(`Error: unknown agent profile "${rawAgent}". Available: ${available || '(none)'}.${warningText}`);
+
+    if (piHarness) {
+      let masterModel: string | null = null;
+      if (toolCtx && typeof toolCtx === 'object') {
+        const ctxModel = 'model' in toolCtx ? toolCtx.model : null;
+        if (ctxModel && typeof ctxModel === 'object' && 'id' in ctxModel && typeof ctxModel.id === 'string' && ctxModel.id) {
+          const provider = 'provider' in ctxModel && typeof ctxModel.provider === 'string' ? ctxModel.provider : '';
+          masterModel = provider ? `${provider}/${ctxModel.id}` : ctxModel.id;
+        }
       }
-    }
-    let maxThinking: ThinkingLevel | null = null;
-    try {
-      maxThinking = maxThinkingFromSettings(pi.getSettings?.());
-    } catch (error) {
-      return toolError(`Error: ${(error as Error).message}`);
-    }
-    const rawModelParam = typeof params.model === 'string' ? params.model.trim() : '';
-    if (params.model !== undefined && (typeof params.model !== 'string' || rawModelParam === '')) {
-      return toolError('Error: `model` must be a non-empty string');
-    }
-    let requestedModel: string | undefined;
-    let suffixThinking: ThinkingLevel | null = null;
-    if (rawModelParam) {
+      const rawThinkingParam = typeof params.thinking === 'string' ? params.thinking.trim() : '';
+      if (!rawThinkingParam) {
+        return toolError(
+          'Error: `thinking` is required for hc_agent spawn/fork on the pi harness. Pass an explicit top-level level: '
+          + 'low only for simple recon/lookups/mechanical work; medium or high for ordinary delegated execution and focused review '
+          + '(DeepSeek V4.1: high only); xhigh or max only for very strong architecture design, planning, or research/learning tasks. '
+          + 'External harnesses do not take `thinking`; omit it.',
+        );
+      }
+      if (!isThinkingLevel(rawThinkingParam)) {
+        return toolError(`Error: Invalid thinking level "${rawThinkingParam}". Supported levels: ${THINKING_LEVELS.join(', ')}.`);
+      }
+      const requestedThinking: ThinkingLevel = rawThinkingParam;
+
+      if (scope.allowedAgents && (!rawAgent || !scope.allowedAgents.includes(rawAgent))) {
+        return toolError(`Error: choose an allowed agent: ${scope.allowedAgents.join(', ') || '(none)'}.`);
+      }
+      if (rawAgent) {
+        const { agents, warnings } = await loadAgentDefinitions({ cwd: masterCwd });
+        profile = agents.find((candidate) => candidate.name === rawAgent);
+        if (!profile) {
+          const available = agents
+            .filter(({ name }) => !scope.allowedAgents || scope.allowedAgents.includes(name))
+            .map(({ name, description: desc }) => (desc ? `${name} (${desc})` : name))
+            .sort()
+            .join(', ');
+          const warningText = warnings.map(({ filePath, message }) => `\n${filePath}: ${message}`).join('');
+          return toolError(`Error: unknown agent profile "${rawAgent}". Available: ${available || '(none)'}.${warningText}`);
+        }
+      }
+      let maxThinking: ThinkingLevel | null = null;
       try {
-        const parsed = splitModelThinkingSuffix(rawModelParam);
-        requestedModel = parsed.model ?? undefined;
-        suffixThinking = parsed.thinking;
+        maxThinking = maxThinkingFromSettings(pi.getSettings?.());
       } catch (error) {
         return toolError(`Error: ${(error as Error).message}`);
       }
+      let requestedModel: string | undefined;
+      let suffixThinking: ThinkingLevel | null = null;
+      if (rawModelParam) {
+        try {
+          const parsed = splitModelThinkingSuffix(rawModelParam);
+          requestedModel = parsed.model ?? undefined;
+          suffixThinking = parsed.thinking;
+        } catch (error) {
+          return toolError(`Error: ${(error as Error).message}`);
+        }
+      }
+      if (suffixThinking && suffixThinking !== requestedThinking) {
+        return toolError(
+          `Error: model suffix ":${suffixThinking}" conflicts with thinking "${requestedThinking}"; `
+          + 'omit the model suffix or use the same level as `thinking`.',
+        );
+      }
+      let profileThinking: ThinkingLevel | null = null;
+      try {
+        profileThinking = selectProfileThinking(profile, requestedThinking);
+      } catch (error) {
+        return toolError(`Error: ${(error as Error).message}`);
+      }
+      let profileModel: string | null = null;
+      try {
+        profileModel = selectProfileModel(profile, requestedModel, () => {
+          const registry = (toolCtx as { modelRegistry?: { getAvailable?: () => readonly { provider: string; id: string }[] } } | undefined)?.modelRegistry;
+          return registry?.getAvailable?.() ?? [];
+        });
+      } catch (error) {
+        return toolError(`Error: ${(error as Error).message}`);
+      }
+      const explicitModel = requestedModel ?? null;
+      try {
+        const plan = await planChildProfile(profile, scoped);
+        profileArgs = plan.args;
+        agentProfile = plan.launch;
+      } catch (error) {
+        return toolError(`Error: ${(error as Error).message}`);
+      }
+      thinking = profileThinking ?? requestedThinking;
+      try {
+        model = resolveSpawnPolicyModel(subagentPolicy!, { profileModel, explicitModel, masterModel });
+        assertPolicyThinking(thinking, subagentPolicy!);
+        assertThinkingWithinCeiling(thinking, maxThinking);
+      } catch (error) {
+        return toolError(`Error: ${(error as Error).message}`);
+      }
+    } else {
+      if (!harness.supportsModel) {
+        if (rawModelParam) {
+          return toolError(`Error: harness "${harness.id}" does not support model selection; its harness plugin does not configure a model adapter.`);
+        }
+        if (externalPolicy && externalPolicy.models.length > 0) {
+          return toolError(`Error: pi-hc.subagent.harnesses.${harness.id}.models is configured but harness "${harness.id}" does not support model selection; remove that policy or enable a model adapter in its harness plugin.`);
+        }
+      }
+      try {
+        model = resolveExternalSpawnPolicyModel(externalPolicy!, { harnessId: harness.id, explicitModel: rawModelParam || null });
+      } catch (error) {
+        return toolError(`Error: ${(error as Error).message}`);
+      }
+      if (!harness.supportsModel && model !== null) {
+        return toolError(`Error: harness "${harness.id}" does not support model selection; its harness plugin does not configure a model adapter.`);
+      }
     }
-    if (suffixThinking && suffixThinking !== requestedThinking) {
-      return toolError(
-        `Error: model suffix ":${suffixThinking}" conflicts with thinking "${requestedThinking}"; `
-        + 'omit the model suffix or use the same level as `thinking`.',
-      );
-    }
-    let profileThinking: ThinkingLevel | null = null;
-    try {
-      profileThinking = selectProfileThinking(profile, requestedThinking);
-    } catch (error) {
-      return toolError(`Error: ${(error as Error).message}`);
-    }
-    let profileModel: string | null = null;
-    try {
-      profileModel = selectProfileModel(profile, requestedModel, () => {
-        const registry = (toolCtx as { modelRegistry?: { getAvailable?: () => readonly { provider: string; id: string }[] } } | undefined)?.modelRegistry;
-        return registry?.getAvailable?.() ?? [];
+
+    let externalEnv: Record<string, string> = {};
+    let externalExtraArgs: string[] = [];
+    let externalNotes: string[] = [];
+    if (!piHarness) {
+      const prepared = await prepareHarnessLaunch(harness, {
+        env: harnessEnv,
+        model,
       });
-    } catch (error) {
-      return toolError(`Error: ${(error as Error).message}`);
+      if (!prepared.ok) return toolError(`Error: ${prepared.error}`);
+      externalEnv = prepared.env;
+      externalExtraArgs = prepared.args;
+      externalNotes = prepared.notes;
     }
-    const explicitModel = requestedModel ?? null;
-    let profileArgs: string[] = [];
-    let agentProfile: AgentLaunch | undefined;
-    try {
-      const plan = await planChildProfile(profile, scoped);
-      profileArgs = plan.args;
-      agentProfile = plan.launch;
-    } catch (error) {
-      return toolError(`Error: ${(error as Error).message}`);
-    }
-    const thinking = profileThinking ?? requestedThinking;
-    let model: string;
-    try {
-      model = resolveSpawnPolicyModel(subagentPolicy, { profileModel, explicitModel, masterModel });
-      assertPolicyThinking(thinking, subagentPolicy);
-      assertThinkingWithinCeiling(thinking, maxThinking);
-    } catch (error) {
-      return toolError(`Error: ${(error as Error).message}`);
-    }
+
     const cwdParam = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : null;
     let cwd = masterCwd;
     let resolvedWorktree: ResolvedWorktree | null = null;
@@ -477,30 +596,41 @@ export function registerSubagentTool(
         return toolError(`Error: \`cwd\` is not an existing directory: ${cwdParam}`);
       }
     }
-    let paneId = '';
-    let reservation: CapacityReservation | undefined;
-    try {
+
+    const tab = typeof params.tab === 'string' ? params.tab : null;
+    const forkFile = typeof params._forkFile === 'string' ? params._forkFile : null;
+    let argv: string[];
+    if (piHarness) {
       // The worktree is a checkout of the same repo selected explicitly by the caller, so
       // it is project-local for Pi's trust flag just like a cwd inside the master workspace.
       const approve = worktreeRequest !== null || isPathUnder(cwd, masterCwd);
-      const tab = typeof params.tab === 'string' ? params.tab : null;
       const parentSessionDir = (toolCtx as { sessionManager?: { getSessionDir?: () => string | undefined } } | undefined)
         ?.sessionManager?.getSessionDir?.() ?? '';
       const sessionDir = childSessionDir(parentSessionDir, masterCwd, cwd);
-      const forkFile = typeof params._forkFile === 'string' ? params._forkFile : null;
-      const argv = [...buildLaunchParts({ nodePath: process.execPath, cliPath: process.argv[1] ?? '', extPath: deps.extPath }, {
+      argv = [...buildLaunchParts({ nodePath: process.execPath, cliPath: process.argv[1] ?? '', extPath: deps.extPath }, {
         model,
         thinking,
         approve,
         sessionDir,
         ...(forkFile ? { forkFile } : {}),
       }), ...profileArgs];
-      const delegation = {
-        parentPaneId: env.terminalId,
-        parentSessionId: bareSessionId(deps.getSessionId()),
-        taskId,
-        description,
-      };
+    } else {
+      try {
+        argv = [...externalLaunchArgv(harness, model), ...externalExtraArgs];
+      } catch (error) {
+        return toolError(`Error: ${(error as Error).message}`);
+      }
+    }
+
+    const delegation = {
+      parentPaneId: env.terminalId,
+      parentSessionId: bareSessionId(deps.getSessionId()),
+      taskId,
+      description,
+    };
+    let paneId = '';
+    let reservation: CapacityReservation | undefined;
+    try {
       const history = readHistoryTree(dirname(defaultAgentSessionsDir()));
       const takenSlugs = new Set(history.map((row) => row.slug ?? '').filter(Boolean));
       const slug = allocateSubSlug(description, taskId, takenSlugs);
@@ -524,26 +654,32 @@ export function registerSubagentTool(
             : { desiredTab: tab }),
           description,
           labels: {
+            [HARNESS_LABEL_KEY]: harness.id,
             [DEPTH_LABEL_KEY]: String(agentProfile?.depth ?? scope.depth + 1),
             [MAX_DEPTH_LABEL_KEY]: String(agentProfile?.maxDepth ?? policy.maxDepth),
             ...(forkFile ? { [FORK_LABEL_KEY]: bareSessionId(forkFile) } : {}),
           },
         },
         cwd,
-        {
-          PI_HC_SUBAGENT: '1',
-          [DEPTH_ENV]: String(agentProfile?.depth ?? scope.depth + 1),
-          [MAX_DEPTH_ENV]: String(agentProfile?.maxDepth ?? policy.maxDepth),
-          ...(contextWindow !== null ? { [CONTEXT_WINDOW_ENV]: String(contextWindow) } : {}),
-          ...limitEnv(maxTurns, maxSteps),
-          ...delegationEnv(delegation),
-        },
+        piHarness
+          ? {
+            PI_HC_SUBAGENT: '1',
+            [DEPTH_ENV]: String(agentProfile?.depth ?? scope.depth + 1),
+            [MAX_DEPTH_ENV]: String(agentProfile?.maxDepth ?? policy.maxDepth),
+            ...(contextWindow !== null ? { [CONTEXT_WINDOW_ENV]: String(contextWindow) } : {}),
+            ...limitEnv(maxTurns, maxSteps),
+            ...delegationEnv(delegation),
+          }
+          : externalEnv,
         argv,
       );
       paneId = spawned.paneId;
-      const terminal = await spawner.waitForSession(paneId);
-      const receipt = await deliverAgentMessage(client, env.terminalId, paneId, prompt);
-      const sessionFile = terminal.labels[SESSION_FILE_LABEL_KEY] ?? null;
+      const terminal = piHarness
+        ? await spawner.waitForSession(paneId)
+        : await spawner.waitForHarnessReady(paneId, harness);
+      const promptToSend = piHarness ? prompt : buildExternalHarnessPrompt(harness, env.terminalId, prompt);
+      const receipt = await deliverAgentMessage(client, env.terminalId, paneId, promptToSend);
+      const sessionFile = piHarness ? terminal.labels[SESSION_FILE_LABEL_KEY] ?? null : null;
       writeHistoryRow(historyRow({
         taskId,
         slug,
@@ -553,36 +689,47 @@ export function registerSubagentTool(
         cwd,
         description,
         sessionFile,
+        harness: harness.id,
         launchCommand: [...argv],
         ...(agentProfile ? { agentProfile } : {}),
         ...(historyWorktree ? { worktree: historyWorktree } : {}),
-        contextWindow,
+        contextWindow: piHarness ? contextWindow : null,
         model,
         thinking,
-        maxTurns,
-        maxSteps,
+        maxTurns: piHarness ? maxTurns : null,
+        maxSteps: piHarness ? maxSteps : null,
         forkedFrom: forkFile,
         forkedFromTaskId: typeof params._sourceTaskId === 'string' ? params._sourceTaskId : null,
         createdAt: Date.now(),
       }));
       const lines = [
         `started hc_agent worker ${subRef({ paneId, slug })} (task ${taskId})`,
-        `prompt sent through hc terminal.send; receipt ${receipt.messageId} (${receipt.state}); the worker reports back with hc_agents action send`,
+        piHarness
+          ? `prompt sent through hc terminal.send; receipt ${receipt.messageId} (${receipt.state}); the worker reports back with hc_agents action send`
+          : `external harness ${harness.name} (${harness.id}); prompt sent through hc terminal.send; receipt ${receipt.messageId} (${receipt.state}); the agent can use hc directly (for example hc send ${env.terminalId} "<report>")`,
+        `harness ${harness.id}${harness.firstClass ? ' (first-class)' : ' (second-class)'}`,
         ...(profile ? [`Agent: ${profile.name}${profile.description ? ` — ${profile.description}` : ''}`] : []),
-        ...(model || thinking ? [`model ${model ?? 'default'} · thinking ${thinking ?? 'default'}`] : []),
-        ...(contextWindow !== null ? [`contextWindow ${contextWindow} tokens (override)`] : []),
-        ...(maxTurns !== null ? [`maxTurns ${maxTurns} (one-time notice; no kill)`] : []),
-        ...(maxSteps !== null ? [`maxSteps ${maxSteps} (one-time notice; no kill)`] : []),
+        ...(model || thinking ? [`model ${model ?? 'default'}${piHarness ? ` · thinking ${thinking ?? 'default'}` : ''}`] : []),
+        ...(piHarness && contextWindow !== null ? [`contextWindow ${contextWindow} tokens (override)`] : []),
+        ...(piHarness && maxTurns !== null ? [`maxTurns ${maxTurns} (one-time notice; no kill)`] : []),
+        ...(piHarness && maxSteps !== null ? [`maxSteps ${maxSteps} (one-time notice; no kill)`] : []),
         ...(worktreePlacement && resolvedWorktree
           ? [`worktree ${resolvedWorktree.mode === 'create' ? 'created' : 'opened'}: ${resolvedWorktree.path}${resolvedWorktree.branch ? ` (branch ${resolvedWorktree.branch})` : ''} · Herdr space ${worktreePlacement.space} tab ${worktreePlacement.tab}`]
           : []),
+        ...externalNotes,
         ...(forkFile ? [`forked from ${forkFile}`] : []),
         ...(reservation.warning ? [`[pi-hc soft capacity] ${reservation.warning}`] : []),
       ];
       const details: Record<string, unknown> = {
         action: resultAction,
-        paneId, taskId, slug, description, sessionFile, contextWindow, model, thinking,
-        maxTurns, maxSteps, depth: agentProfile?.depth ?? scope.depth + 1,
+        harness: harness.id,
+        paneId, taskId, slug, description, sessionFile,
+        contextWindow: piHarness ? contextWindow : null,
+        model: model ?? null,
+        thinking: piHarness ? thinking : null,
+        maxTurns: piHarness ? maxTurns : null,
+        maxSteps: piHarness ? maxSteps : null,
+        depth: agentProfile?.depth ?? scope.depth + 1,
         readOnly: depthPolicy(agentProfile).readOnly,
         receipt,
         ...(forkFile ? { forkedFrom: forkFile } : {}),
@@ -617,7 +764,20 @@ export function registerSubagentTool(
     if (worktreeParsed.request) {
       return toolError('Error: `worktree` is only supported with action spawn or fork; resume uses the task checkout.');
     }
-    const loadedPolicy = evaluateSubagentPolicySettings(pi.getSettings?.());
+    const masterCwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
+    const rawTaskId = String(params.taskId ?? params.agentId ?? '').trim();
+    if (!rawTaskId) return toolError('Error: missing taskId for resume.');
+    const history = readHistoryTree(dirname(defaultAgentSessionsDir()));
+    const resolved = resolveTaskIdQuery(rawTaskId, history.map((row) => row.taskId));
+    // Refuse external harness tasks before checking the (Pi-only) subagent policy so the
+    // unsupported-resume message wins even when no Pi policy is configured.
+    if (resolved.ok) {
+      const candidate = latestGeneration(history, resolved.taskId);
+      if (candidate?.harness && candidate.harness !== PI_HARNESS_ID) {
+        return toolError(`Error: task "${resolved.taskId}" uses external harness "${candidate.harness}" and cannot be resumed; spawn a new worker with hc_agent harness="${candidate.harness}" instead.`);
+      }
+    }
+    const loadedPolicy = evaluateSubagentPolicySettings(pi.getSettings?.(), { scriptPath: SETTINGS_SCRIPT_PATH });
     if (!loadedPolicy.ok) return toolError(loadedPolicy.message);
     const subagentPolicy = loadedPolicy.policy;
     let maxThinking: ThinkingLevel | null = null;
@@ -628,11 +788,6 @@ export function registerSubagentTool(
     } catch (error) {
       return toolError(`Error: ${(error as Error).message}`);
     }
-    const masterCwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
-    const rawTaskId = String(params.taskId ?? params.agentId ?? '').trim();
-    if (!rawTaskId) return toolError('Error: missing taskId for resume.');
-    const history = readHistoryTree(dirname(defaultAgentSessionsDir()));
-    const resolved = resolveTaskIdQuery(rawTaskId, history.map((row) => row.taskId));
     if (!resolved.ok) return toolError(`Error: ${resolved.error}`);
     const taskId = resolved.taskId;
     const latest = latestGeneration(history, taskId);
@@ -659,6 +814,7 @@ export function registerSubagentTool(
       const details: Record<string, unknown> = {
         action: 'resume',
         reused: true,
+        harness: PI_HARNESS_ID,
         paneId: existing.paneId,
         taskId,
         slug: latest.slug ?? null,
@@ -733,6 +889,7 @@ export function registerSubagentTool(
             : { desiredTab: latest.tabName || null }),
           description: latest.description,
           labels: {
+            [HARNESS_LABEL_KEY]: PI_HARNESS_ID,
             [DEPTH_LABEL_KEY]: String(launch?.depth ?? 1),
             [MAX_DEPTH_LABEL_KEY]: String(launch?.maxDepth ?? configuredMaxDepth(pi.getSettings?.())),
             ...(latest.forkedFrom ? { [FORK_LABEL_KEY]: bareSessionId(latest.forkedFrom) } : {}),
@@ -761,6 +918,7 @@ export function registerSubagentTool(
         cwd: latest.cwd,
         description: latest.description,
         sessionFile,
+        harness: PI_HARNESS_ID,
         launchCommand: [...argv],
         ...(launch ? { agentProfile: launch } : {}),
         contextWindow,
@@ -777,6 +935,7 @@ export function registerSubagentTool(
       const details: Record<string, unknown> = {
         action: 'resume',
         reused: false,
+        harness: PI_HARNESS_ID,
         paneId, taskId, slug: latest.slug ?? null, contextWindow, model: storedModel, thinking: storedThinking,
         maxTurns, maxSteps, sessionFile, sessionRestored: resumeFile !== null,
         ...(resumedWorktree ? { worktree: worktreeDetails(resumedWorktree, false) } : {}),
@@ -839,7 +998,10 @@ export function registerSubagentTool(
     const rows = readHistoryTree(dirname(defaultAgentSessionsDir()));
     const latest = rows.filter((row) => row.paneId === oldTerminal.id).at(-1);
     if (!latest) return toolError(`Error: ${oldTerminal.id} has no pi-hc launch history; use hc_agent spawn instead.`);
-    const loadedPolicy = evaluateSubagentPolicySettings(pi.getSettings?.());
+    if (latest.harness && latest.harness !== PI_HARNESS_ID) {
+      return toolError(`Error: ${oldTerminal.id} uses external harness "${latest.harness}" and cannot be renewed; spawn a new worker with hc_agent harness="${latest.harness}" instead.`);
+    }
+    const loadedPolicy = evaluateSubagentPolicySettings(pi.getSettings?.(), { scriptPath: SETTINGS_SCRIPT_PATH });
     if (!loadedPolicy.ok) return toolError(loadedPolicy.message);
     try {
       const storedModel = typeof latest.model === 'string' && latest.model.trim() ? latest.model.trim() : null;
@@ -895,22 +1057,23 @@ export function registerSubagentTool(
     }
   }
 
-  (pi as unknown as { registerTool(def: Record<string, unknown> & { name: string }): void }).registerTool({
+  (pi as unknown as { registerTool(def: Record<string, unknown> & { name: string }): void }).registerTool(instrumentToolDefinition({
     name: 'hc_agent',
     label: 'HC Agent',
     description: SUBAGENT_DESCRIPTION,
-    promptSnippet: 'hc_agent (Herdr): spawn a Pi worker in a herdr-core terminal (optionally in a git worktree; thinking is required; system subagent policy required), resume or fork it, or list live children',
+    promptSnippet: 'hc_agent (Herdr): spawn a Pi or plugin-provided external harness worker in a herdr-core terminal (Pi: required thinking + per-harness policy; plugin external harnesses are second-class), resume/fork Pi children, or list live children',
     outputSchema: HC_AGENT_OUTPUT_SCHEMA,
     promptGuidelines: [
       'Use hc_agent (the pi-hc tool that works with Herdr) spawn for self-contained work whose result matters or can run in parallel; the worker does not see this conversation, so put paths, acceptance criteria, test commands and the desired report shape into prompt.',
       'The worker receives your prompt through hc terminal.send and reports back with hc_agents action send; inspect stalled children with hc_agents action read and manage them with hc_agents send/stop/rm/renew.',
       'Workers can discover and message sibling workers with hc_agents action list + hc_agents action send (siblings cannot read each other\'s transcripts with hc_agents action read). Decide from the user task whether a worker should involve a sibling\'s direct children; if needed, state the coordination route in the worker prompt because they are outside its family view.',
-      'Pass description, prompt, thinking, cwd, tab, agent, model, contextWindow and worktree/worktree_branch/worktree_base/worktree_path as top-level arguments, not inside a parameters object.',
+      'Pass harness, description, prompt, thinking, cwd, tab, agent, model, contextWindow and worktree/worktree_branch/worktree_base/worktree_path as top-level arguments, not inside a parameters object.',
+      'Choose `harness`: omit or use "pi" for the first-class Pi worker; external harness ids are supplied by harness plugins configured in pi-hc.harnessPlugins / PI_HC_HARNESS_PLUGINS and are second-class simple terminal interaction. External harnesses do not accept thinking/contextWindow/agent/maxTurns/maxSteps and cannot be forked, resumed or renewed; their prompt is augmented with hc CLI coordination instructions (hc ls/send/read/wait, reporting to the parent address). If an unknown harness is requested, report the configured plugins or ask the user to configure a harness plugin; do not edit settings directly.',
       'For isolated branch work use hc_agent worktree "create" (with optional worktree_branch, worktree_base, worktree_path) or worktree "open" (exactly one of worktree_branch or worktree_path). Do not combine worktree with cwd or tab: the checkout becomes the worker cwd and its Herdr workspace; resume reuses the recorded checkout without a worktree argument.',
-      '`thinking` is REQUIRED on every hc_agent spawn/fork and must be a top-level argument: choose it explicitly from off/minimal/low/medium/high/xhigh/max; never omit it or rely on the profile or parent default. Use low only for simple recon/lookups/mechanical work, medium or high for ordinary delegated execution and focused review (DeepSeek V4.1: high only), and xhigh or max only for very strong tasks that need architecture design, planning, or research/learning.',
-      'Pass thinking explicitly (for example thinking "medium" or "high"); a model :level suffix is only a compatibility duplicate and must match thinking. pi-hc.maxThinking caps the effective level before launch.',
-      'Pi settings (system-level ~/.pi/agent/settings.json; a project .pi/settings.json override takes precedence when present) must define "pi-hc.subagent" with allowed `models` (or `model`), `thinkingLevels`, and optional `contextWindow` before hc_agent spawn/fork/resume. If hc_agent reports the subagent policy is not configured, do not retry with guessed values: ask the user to configure it first (tell the user they can run /pi-hc-settings in Pi\'s input box to configure it interactively). Explicit profile/model and thinking choices must be in the allowlists; omitted model uses an allowed configured model, omitted contextWindow uses the configured value when set, and a larger contextWindow is rejected.',
-      'Use contextWindow (positive integer tokens) to give a child a different context budget from its selected model; it is persisted and restored on resume.',
+      'For the pi harness, `thinking` is REQUIRED on every hc_agent spawn/fork and must be a top-level argument: choose it explicitly from off/minimal/low/medium/high/xhigh/max; never omit it or rely on the profile or parent default. Use low only for simple recon/lookups/mechanical work, medium or high for ordinary delegated execution and focused review (DeepSeek V4.1: high only), and xhigh or max only for very strong tasks that need architecture design, planning, or research/learning.',
+      'Pass thinking explicitly for pi (for example thinking "medium" or "high"); a model :level suffix is only a compatibility duplicate for pi and must match thinking. pi-hc.maxThinking caps the effective level before launch. Omit thinking entirely for external harnesses.',
+      'Pi settings (system-level ~/.pi/agent/settings.json; a project .pi/settings.json override takes precedence when present) use per-harness policy under "pi-hc.subagent.harnesses.<harness>". The legacy flat pi-hc.subagent.models/thinkingLevels/contextWindow shape is a breaking change and is rejected. For harness pi, configure allowed `models` (or `model`), `thinkingLevels`, and optional `contextWindow`; for external harnesses configure optional `models` (or omit to use the plugin run defaults). If hc_agent reports the policy is missing or invalid, do not retry with guessed values and never edit settings files directly: configure it yourself only through the bundled script `node "' + SETTINGS_SCRIPT_PATH + '" show` / `node "' + SETTINGS_SCRIPT_PATH + '" set harness=pi model=<provider/model> thinking=<off..max> [context=<tokens|none>]` (add `--scope project` when a trusted project .pi/settings.json override already defines pi-hc.subagent; prefer `--scope system` otherwise), and tell the user to run /reload if the current Pi session has not reloaded the saved settings; the user can also run /pi-hc-settings in Pi\'s input box to configure it interactively and switch harnesses in the menu. Explicit profile/model and thinking choices must be in the allowlists; omitted pi model uses an allowed configured model, omitted contextWindow uses the configured value when set, and a larger contextWindow is rejected.',
+      'Use contextWindow (positive integer tokens, pi only) to give a child a different context budget from its selected model; it is persisted and restored on resume.',
       'Capacity is a soft tree-wide advisory (default 8 live descendants below the top-level root; the root is not counted). When spawn/resume/fork returns a capacity warning, tell the user and decide whether continuing is appropriate; never refuse an explicit user instruction to create more workers.',
       'Codemode scripts can call hc_agent directly and receive action-tagged structuredContent; batch independent spawns with Promise.allSettled and coordinate children with hc_agents.',
     ],
@@ -923,7 +1086,8 @@ export function registerSubagentTool(
         Type.Literal('help'),
       ], { description: 'Default spawn' })),
       description: Type.Optional(Type.String({ description: '[spawn] Short task label shown in Herdr and the TUI widget' })),
-      agent: Type.Optional(Type.String({ description: '[spawn] Markdown agent profile name from ~/.pi/agent/agents or .pi/agents' })),
+      harness: Type.Optional(Type.String({ description: '[spawn/fork] Agent harness id: "pi" (default, first-class Pi worker with full policy/profiles/thinking/contextWindow/resume) or a second-class external harness supplied by a configured harness plugin (pi-hc.harnessPlugins / PI_HC_HARNESS_PLUGINS; optional per-harness model allowlist; no thinking/contextWindow/profile/fork/resume/renew).' })),
+      agent: Type.Optional(Type.String({ description: '[spawn] Markdown agent profile name from ~/.pi/agent/agents or .pi/agents (pi harness only)' })),
       prompt: Type.Optional(Type.String({ description: '[spawn] The complete self-contained task' })),
       cwd: Type.Optional(Type.String({ description: '[spawn/fork] Existing directory to run in (absolute or workspace-relative); cannot be combined with worktree' })),
       worktree: Type.Optional(Type.Union([
@@ -934,16 +1098,16 @@ export function registerSubagentTool(
       worktree_base: Type.Optional(Type.String({ description: '[worktree create] Base commit-ish for a new branch (default HEAD); only valid with create' })),
       worktree_path: Type.Optional(Type.String({ description: '[worktree create] Optional destination path (default: Herdr worktrees directory/<repo>/<branch>); [worktree open] existing checkout path; open requires exactly one of worktree_path or worktree_branch' })),
       tab: Type.Optional(Type.String({ description: '[spawn/fork] Optional app tab name ("main" = your tab); omit for no pane; cannot be combined with worktree' })),
-      model: Type.Optional(Type.String({ description: '[spawn/fork] Optional model id; when provided it must match the effective pi-hc.subagent allowlist. If omitted, an allowed configured model is used (the parent model when allowed, otherwise the first configured model). A legacy :level suffix (off/minimal/low/medium/high/xhigh/max) is accepted only when it matches the required thinking parameter.' })),
+      model: Type.Optional(Type.String({ description: '[spawn/fork] Optional model id; for pi it must match effective pi-hc.subagent.harnesses.pi.models (omitted: allowed parent model else first configured model). For a model-capable external harness plugin it must match optional pi-hc.subagent.harnesses.<harness>.models (omitted: first configured model else plugin run default; explicit model is rejected without a configured allowlist). A legacy :level suffix (off/minimal/low/medium/high/xhigh/max) is accepted only for pi when it matches the required thinking parameter.' })),
       thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((level) => Type.Literal(level)), {
-        description: '[spawn/fork] REQUIRED. Explicit worker thinking level; do not rely on the profile or parent default; it must be listed in effective pi-hc.subagent.thinkingLevels. Use low only for simple recon, lookups, or mechanical work; medium or high for ordinary delegated execution and focused review (DeepSeek V4.1: high only); xhigh or max only for very strong tasks that need architecture design, planning, or research/learning.',
+        description: '[spawn/fork] REQUIRED for the pi harness; omit for external harnesses. Explicit Pi worker thinking level; do not rely on the profile or parent default; it must be listed in effective pi-hc.subagent.harnesses.pi.thinkingLevels. Use low only for simple recon, lookups, or mechanical work; medium or high for ordinary delegated execution and focused review (DeepSeek V4.1: high only); xhigh or max only for very strong tasks that need architecture design, planning, or research/learning.',
       })),
       contextWindow: Type.Optional(Type.Integer({
         minimum: 1,
-        description: '[spawn/fork] Optional context window override in tokens for this hc_agent worker (persisted for resume); must not exceed effective pi-hc.subagent.contextWindow, which is used by default when omitted and configured.',
+        description: '[spawn/fork] Optional context window override in tokens for a pi worker (persisted for resume); must not exceed effective pi-hc.subagent.harnesses.pi.contextWindow, which is used by default when omitted and configured. Pi harness only.',
       })),
-      maxTurns: Type.Optional(Type.Integer({ minimum: 1, description: '[spawn/resume/fork] Report once when this many user turns is reached; never kill' })),
-      maxSteps: Type.Optional(Type.Integer({ minimum: 1, description: '[spawn/resume/fork] Report once when this many assistant toolCall blocks is reached; never kill' })),
+      maxTurns: Type.Optional(Type.Integer({ minimum: 1, description: '[spawn/resume/fork] Pi harness only: report once when this many user turns is reached; never kill' })),
+      maxSteps: Type.Optional(Type.Integer({ minimum: 1, description: '[spawn/resume/fork] Pi harness only: report once when this many assistant toolCall blocks is reached; never kill' })),
       taskId: Type.Optional(Type.String({ description: '[resume] Task id (or unique prefix) from the history ledger' })),
       target: Type.Optional(Type.String({ description: '[fork] Fork this managed direct child session instead of the current session' })),
       sessionFile: Type.Optional(Type.String({ description: '[fork] Existing Pi JSONL session to fork (alternative to target)' })),
@@ -966,6 +1130,6 @@ export function registerSubagentTool(
       }
       return toolError(`Error: unknown action "${action}" (valid: spawn, resume, fork, list, help)`);
     },
-  });
+  }, deps.telemetry));
   return { renewChild };
 }

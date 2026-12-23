@@ -44,6 +44,7 @@ import { ASK_OUTPUT_SCHEMA } from './output-schemas.ts';
 import { registerParentNotices } from './parent-notices.ts';
 import { platformPaths } from './platform-paths.ts';
 import { swallow } from './swallow.ts';
+import { instrumentToolDefinition, type TelemetryContext } from './telemetry-store.ts';
 import { bareSessionId } from './session-utils.ts';
 import { registerSubagentPolicyCommand } from './subagent-policy-command.ts';
 import { registerSubagentTool } from './subagent-tool.ts';
@@ -88,6 +89,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   let maxDepth = configuredMaxDepth(undefined);
   const launchScope = () => process.env.PI_HC_DEPTH !== undefined ? scopeFromEnv() : agentProfile.getScope();
   let currentPolicy: DepthPolicy = depthPolicy(launchScope(), maxDepth);
+  const telemetryContext: TelemetryContext = {
+    sessionKind: isSubagent ? 'child' : 'root',
+    depth: currentPolicy.depth,
+  };
 
   let sessionId = resolveSessionId(undefined, process.env.PI_SESSION_FILE ?? process.env.PI_SESSION_ID ?? null);
   let sessionFile: string | null = process.env.PI_SESSION_FILE ?? null;
@@ -111,7 +116,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
       });
     }
     if (!currentPolicy.readOnly) {
-      registerTerminalTool(pi as never, { client, env });
+      registerTerminalTool(pi as never, { client, env, telemetry: telemetryContext });
     }
     let subagentRuntime: ReturnType<typeof registerSubagentTool> | undefined;
     if (currentPolicy.canSpawn && !currentPolicy.readOnly) {
@@ -122,6 +127,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
         getSessionId: () => sessionId,
         getSessionFile: () => sessionFile,
         getAgentLaunch: () => agentProfile.getScope(),
+        telemetry: telemetryContext,
       });
     }
     registerAgentsTool(pi, {
@@ -129,6 +135,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
       env,
       getOwnTaskId,
       getDepthPolicy: () => currentPolicy,
+      telemetry: telemetryContext,
       renewChild: (terminal, task, limits, toolCtx) => {
         if (!subagentRuntime) {
           return Promise.reject(new Error('hc_agent spawn/resume is unavailable at this depth.'));
@@ -164,6 +171,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     sessionId = resolveSessionId(ctx, sessionFile);
     maxDepth = configuredMaxDepth(pi.getSettings());
     currentPolicy = depthPolicy(launchScope(), maxDepth);
+    telemetryContext.depth = currentPolicy.depth;
     if (env) {
       updateSessionLabels();
     } else if (!warnedMissingHerdr) {
@@ -210,7 +218,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 
   /* ── ask_user_question (interactive workers and masters; never a read-only leaf) ── */
   if (currentPolicy.readOnly) return;
-  pi.registerTool({
+  pi.registerTool(instrumentToolDefinition({
     name: ASK_TOOL_NAME,
     label: 'Ask User',
     description: ASK_TOOL_DESCRIPTION,
@@ -219,12 +227,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     parameters: ASK_PARAMETERS,
     outputSchema: ASK_OUTPUT_SCHEMA,
     prepareArguments: prepareAskArguments,
-    async execute(_tc, params, signal, _upd, ctx) {
+    async execute(_tc: string, params: unknown, signal?: AbortSignal, _upd?: unknown, ctx?: unknown) {
       const prepared = prepareAsk(params);
       if (!prepared.ok) return prepared.result;
       const ui = ctx && typeof ctx === 'object' ? (ctx as { ui?: unknown }).ui : undefined;
       if (!hasAskUi(ui)) return noUiResult();
       return await runAsk(prepared.spec, ui, signal instanceof AbortSignal ? signal : undefined);
     },
-  });
+  }, telemetryContext));
 }

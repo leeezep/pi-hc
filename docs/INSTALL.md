@@ -30,7 +30,7 @@ pi -e /path/to/pi-hc/src/index.ts
 1. 启动 herdr-core，打开一个终端（`hc run --bg pi` 或 Herdr app 新建终端），在终端里运行 `pi`。扩展检测到 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET` 后开始工作；未检测到时会给出 warning，且不注册 `hc_agent`、`hc_agents`、`hc_terminal` 工具和 widget（仅保留不依赖 herdr 的 `ask_user_question`）。
 2. 可用工具：
    - `hc_agents`：`list` / `ls` / `send` / `inbox` / `ack` / `read` / `wait` / `stats` / `renew` / `stop` / `rm`。消息通过 hc `terminal.send` 进入目标 PTY（带 `<hc from="...">`）；兄弟 worker 可用 `list` + `send` 互相协作，`read` 不能读取兄弟 transcript（只支持直系子代理或 peer）；`read` 通过 core `file.read` 分块读取 transcript，失败回退屏幕。
-   - `hc_agent`（配合 Herdr）：`spawn` / `resume` / `fork` / `list` / `help`。`spawn` 在 herdr-core 子终端里启动隔离 Pi 会话（Herdr app 将其列在当前 agent 下或指定 tab 中），通过 hc `terminal.send` 发送初始任务；worker 用 `hc_agents action send` 汇报。`spawn`/`fork` 的 `thinking` 是**必填项**，必须在顶层参数显式指定（`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`），不会回退到父会话或 profile 默认值：简单侦察、查找和机械工作用 `low`；一般派发执行任务用 `medium`/`high`；`xhigh`/`max` 只有很强的任务需要架构设计规划、研究学习时才用，例如 DeepSeek V4.1 只建议 `high`。必填的 **`pi-hc.subagent` 策略**决定允许的模型、思考强度和上下文窗口（见下一节）；未配置或配置非法时 `spawn`/`fork`/`resume` 会在创建终端前失败，并提示模型先让用户完成配置。显式 `model`、profile 选择或 `thinking` 必须在允许列表内；省略 `model` 时使用允许的父模型或第一个配置模型；`contextWindow` 超出配置上限会报错，省略时在配置了 `contextWindow` 的情况下使用配置值。可选 `model` 选择模型；旧的 `:level` 后缀仅作兼容且必须与 `thinking` 一致。模型、thinking 和 contextWindow 均写入历史并在 `resume` 时恢复；`resume` 和 `hc_agents renew` 复用已记录的 thinking。worker 可用 `hc_agents action list`/`send` 发现并联系兄弟 worker（兄弟之间不能互相 `read`）；主 agent 根据用户任务判断是否需要访问兄弟代理的直系子代理，如需则在任务 prompt 中说明协作路径。
+   - `hc_agent`（配合 Herdr）：`spawn` / `resume` / `fork` / `list` / `help`，通过 `harness` 选择 agent harness。省略或 `"pi"` 是 Pi 一等公民 worker：在 herdr-core 子终端启动隔离 Pi 会话（Herdr app 列在当前 agent 下或指定 tab 中），用 hc `terminal.send` 发送初始任务，worker 用 `hc_agents action send` 汇报；`spawn`/`fork` 的 `thinking` 必填且在顶层显式指定（`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`），简单侦察/查找/机械工作用 `low`，一般派发用 `medium`/`high`，只有很强任务需要架构设计规划/研究学习才用 `xhigh`/`max`（DeepSeek V4.1 只建议 `high`）；Pi 策略（`pi-hc.subagent.harnesses.pi`）决定允许的模型、thinking 和 contextWindow，未配置或非法时 `spawn`/`fork`/`resume` 在创建终端前失败并提示模型先让用户配置；显式 `model`/profile/`thinking` 必须在允许列表内，省略 `model` 时用允许的父模型或第一个配置模型，`contextWindow` 超上限报错；模型、thinking、contextWindow 写入历史并在 `resume` 恢复，`resume`/`hc_agents renew` 复用已记录 thinking；Pi worker 可用 `hc_agents action list`/`send` 联系兄弟（兄弟不能互相 `read`），主 agent 判断是否需在 prompt 中说明与兄弟直系子代理的协作路径。其他 harness 是二等公民外部程序，只由配置在 Pi 有效设置 `pi-hc.harnessPlugins` 或 `PI_HC_HARNESS_PLUGINS` 的 harness 插件提供（插件声明 `run`、可选模型适配器、就绪条件和 `prepareLaunch`；pi-hc 不内置具体产品 harness，也不读取 Herdr `programs.json`）；普通外部程序原样运行 `run` 并拒绝模型选择，支持模型适配器的外部 harness 可按策略传模型参数。prompt 通过 hc `terminal.send` 发送，并附加 `[pi-hc]` 说明告知可直接用 `hc ls`/`hc send`/`hc read`/`hc wait` 并把结果 `hc send <父地址> "<message>"` 回报；外部 harness 不支持 `thinking`/`contextWindow`/`agent`/`maxTurns`/`maxSteps`/`sessionFile`/`fork`/`resume`/`renew`，pi-hc 不模拟 Pi 的 session/通知/用量/depth 只读策略。
    - `hc_terminal`（配合 Herdr）：在专用 herdr-core 终端里维护持久交互 shell，动作 `open` / `send` / `wait` / `read` / `signal` / `close` / `list`。`send` 可加 `wait: true` 等待命令结束并返回退出码与输出；`wait` 支持字面量/正则屏幕等待与日志文件 `file` 追踪；`signal` 支持 `ctrl+c` / `ctrl+d` / `ctrl+z` / `esc` / `enter`。master 和 depth 1 worker 注册该工具，只读 depth 2 leaf 不注册；`session_shutdown` 会 kill/remove 仍打开的 shell，空闲 shell 会收到排队 follow-up 提醒（不唤醒 agent，前台有任务时不催）。
    - `ask_user_question`：交互式提问，阻塞时由 Pi 原生 OSC 7501 标记 blocked。
    - 所有工具（`hc_agents`、`hc_agent`、`hc_terminal`、`ask_user_question`）均声明 `outputSchema` 并返回与 `details` 一致的 `structuredContent`，Pi codemode 脚本可直接读取结构化结果；其中 `hc_agents` / `hc_agent` 的结果带有 `action` 字段区分动作。
@@ -39,29 +39,114 @@ pi -e /path/to/pi-hc/src/index.ts
 5. 自动父级通知由父会话自己的 pi-hc 扩展基于共享 core children watch 生成并注入父会话（`pi-hc-notice` 自定义消息）：普通完成通知合批、去重、父 agent 忙时延后到 `agent_settled` 才补发，并带 child 身份（`taskId`、pane、session）与 `[pi-hc progress] n/m` 进度；`error`/阻塞对话框/`aborted`/`stalled` 提醒立即进入队列但同样不打断正忙的父 agent。`stalled` 阈值默认 60s 并随子会话 thinking 级别放大（medium ×2、high ×5、xhigh/max ×10），工具执行中（`pihc.tool-active=1`）至少 240s，仅提醒不杀进程。已投递通知 key 持久化在 `<agentRoot>/pi-hc/notices/`；会话切换会重置状态，watch 重连做一次断线补偿。子会话 settle 后其自身按模型用量通过 `pi.appendUsage` 补记到父会话，水位保存在历史行上；父会话 footer = 父自有 + 直系子会话自有（fork 子会话排除继承条目）。
 6. core 或 app 重启后不恢复子终端；父会话用 `/resume` 恢复，历史记录里的任务可用 `hc_agent(action: "resume", taskId)` 新开子终端。
 
-## Subagent 策略（必填，Pi 设置）
+## Agent harness 与 Subagent 策略（按 harness）
 
-推荐直接用 Pi 输入框指令 `/pi-hc-settings` 交互式配置：无需改文件，输入后像 `/model` 一样列出可选模型（优先使用当前会话的 scoped models，否则列出可用模型，并保留当前已配置的模型），主菜单包含 `model`、`thinking`、`contextWindow`、保存、删除、取消；`thinking` 是强度上限，选择某等级即允许该等级及以下全部等级；勾选模型或从子界面返回时指针停留在当前行，不会跳回顶部。保存后自动重载立即生效；也可使用非交互参数 `/pi-hc-settings show`、`model <provider/model>`、`models <a,b>`、`thinking <level>`（强度上限）、`context <tokens|none>`、`set model=<id> thinking=<level> [context=<tokens|none>]`、`reset`、`help`。单个允许模型写为字符串 `model`，多个写为 `models`。保存时保留其他设置项，默认写入系统级 `~/.pi/agent/settings.json`；若当前项目受信任且 `.pi/settings.json` 已定义 `pi-hc.subagent`，则写回项目覆盖层。
+`hc_agent` 通过顶层 `harness` 参数选择 agent harness：省略或 `"pi"` 是一等公民 Pi worker，拥有完整 Pi 策略、profile、显式 thinking、contextWindow、session/通知/用量账本、resume/fork/renew；`pi` 是唯一内置 harness。其他 harness 是二等公民外部程序，只由配置在 Pi 有效设置 `pi-hc.harnessPlugins` 或环境变量 `PI_HC_HARNESS_PLUGINS` 中的 harness 插件提供（支持 `.json`/JS 模块路径、包名或内联 JSON 对象；pi-hc 不内置具体产品 harness，也不读取 Herdr `programs.json`）。插件声明 `run` argv、可选模型适配器、就绪条件以及 `prepareLaunch`（见下文“外部 harness 插件”）。外部 harness 不注入 Pi 会话/环境变量；prompt 在插件声明的就绪条件满足后通过 hc `terminal.send` 发送，并附加 `[pi-hc]` 说明：告知它可以直接调用 `hc`（`hc ls`、`hc send <address> "<message>"`、`hc read`、`hc wait`），并可把最终结果 `hc send <父地址> "<message>"` 回报。外部 harness 不支持 `thinking`、`contextWindow`、`agent`、`maxTurns`/`maxSteps`、`sessionFile`、`fork`、`resume`、`renew`；pi-hc 不为其模拟 Pi 的 session、父级通知、用量账本或 depth 2 只读策略。
 
-`hc_agent` 的 `spawn` / `fork` / `resume`（以及 `hc_agents renew`）启动前，会读取 Pi 的有效设置 `pi.getSettings()` 里的 `pi-hc.subagent` 段。设置按 Pi 的优先级合并：系统级配置写在 `~/.pi/agent/settings.json`；如果项目存在 `.pi/settings.json`，项目级配置会覆盖系统级配置（包括该段）。示例：
+策略使用破坏性新结构 `pi-hc.subagent.harnesses.<harness>`（旧的扁平 `pi-hc.subagent.models`/`thinkingLevels`/`contextWindow` 已不再读取）。配置从 Pi 的有效设置 `pi.getSettings()` 读取：系统级写在 `~/.pi/agent/settings.json`，项目存在 `.pi/settings.json` 时按 Pi 优先级覆盖（包括该段）。示例：
 
 ```json
 {
   "pi-hc": {
     "subagent": {
-      "models": ["magpie/auto/deepseek-v4.1-flash"],
-      "thinkingLevels": ["low", "medium", "high"],
-      "contextWindow": 200000
+      "harnesses": {
+        "pi": {
+          "models": ["magpie/auto/deepseek-v4.1-flash"],
+          "thinkingLevels": ["low", "medium", "high"],
+          "contextWindow": 200000
+        },
+        "example-external": {
+          "models": ["example/model"]
+        }
+      }
     }
   }
 }
 ```
 
-- `models`（或单个字符串 `model`，二者只能选一个）：必填，非空数组，元素为精确的 `provider/model` 模型名；`model` 是单模型简写。不允许通配符。显式 `model` 参数、profile 选出的模型不在列表内会报错；省略 `model` 时优先使用在列表内的父模型，否则使用第一个配置模型，避免默认继承很贵的父模型。
-- `thinkingLevels`：必填，非空数组，允许显式请求的 thinking 等级（`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）。`spawn`/`fork` 仍必须显式传顶层 `thinking`，且必须在此列表内；`resume`/`renew` 校验历史里保存的等级，旧历史行没有记录时回退到第一个允许等级。
-- `contextWindow`：可选正整数（tokens）。配置后它既是省略 `contextWindow` 时的默认值，也是允许的最大值：显式请求大于该值会报错，小于等于则接受；`resume` 同样校验并回填历史值。
-- 未配置（有效设置中缺少 `pi-hc.subagent`）或配置非法（字段缺失、类型或值错误）时，`spawn`/`fork`/`resume`/`renew` 都会在任何终端/git 副作用前失败，错误信息会明确要求模型先请用户配置 Pi 设置中的 `pi-hc.subagent`（并提示用户可运行 `/pi-hc-settings`；系统级路径为 `~/.pi/agent/settings.json`，项目存在 `.pi/settings.json` 时覆盖系统级）；模型同时会在工具描述、prompt guidelines 和 help 中看到先配置再重试的约束。
-- 该策略可与下面的 `pi-hc.maxThinking` 同时使用：策略的允许列表和全局上限都会检查，取更严格的结果。
+- `harnesses.pi`（必填）：
+  - `models`（或单个字符串 `model`，二者只能选一个）：必填非空数组，元素为精确的 `provider/model` 模型名，不允许通配符。显式 `model` 参数、profile 选出的模型不在列表内会报错；省略 `model` 时优先使用在列表内的父模型，否则使用第一个配置模型。
+  - `thinkingLevels`：必填非空数组，允许显式请求的 thinking 等级（`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）。`spawn`/`fork` 仍必须显式传顶层 `thinking` 且必须在列表内；`resume`/`renew` 校验历史里保存的等级，旧历史行没有记录时回退到第一个允许等级。
+  - `contextWindow`：可选正整数（tokens）。配置后既是省略 `contextWindow` 时的默认值，也是允许的最大值；显式请求更大值会报错；`resume` 同样校验并回填历史值。
+- 外部 harness 条目（可选，键为 harness 插件声明的 id，例如 `harnesses."example-external"`）：只接受可选 `models`（或单个 `model`），不允许 `thinkingLevels`/`contextWindow`。未配置时按插件 `run` 原样启动并拒绝显式 `model`；配置后作为允许列表，省略 `model` 时使用第一个允许模型（通过插件模型适配器传递 `flag` 与模型值）。不支持模型适配器的外部 harness 配置了 `models` 时会在启动前报错。
+- 未配置或非法时：Pi 的 `harnesses.pi` 缺失/非法会导致 `spawn`/`fork`/`resume`/`renew` 在任何终端/git 副作用前失败，错误信息提示模型只能通过随包脚本 `bin/pi-hc-settings.mjs` 自行配置（禁止直接编辑 settings 文件），或请用户配置（并提示可运行 `/pi-hc-settings`；系统级路径 `~/.pi/agent/settings.json`，项目存在 `.pi/settings.json` 时覆盖）。外部 harness 条目结构非法或字段不支持时同样在创建终端前失败。
+- 该策略可与下面的 `pi-hc.maxThinking` 同时使用（Pi 策略允许列表与全局上限都会检查，取更严格结果），`maxThinking`/Pi policy 不适用于外部 harness。
+
+### /pi-hc-settings
+
+推荐直接用 Pi 输入框指令 `/pi-hc-settings` 交互式配置：主菜单包含 harness 选择；Pi 显示 `model`（来源同 `/model`：优先 scoped models，否则可用模型，并保留当前已配置模型）、`thinking`（强度上限，选择某等级即允许该等级及以下全部等级）、`contextWindow`；由 harness 插件提供且支持模型的外部 harness 只显示 `model`（模型通过插件模型适配器的 `listArgs`/`parse`/`discover` 发现，并保留已配置模型），普通外部 harness 不显示模型编辑。勾选模型或从子界面返回时指针停留在当前行，不会跳回顶部。保存后自动重载立即生效。非交互用法：`/pi-hc-settings harnesses`、`show [harness]`、`--harness <id>`、`model <provider/model>`、`models <a,b>`、`thinking <level>`（Pi 强度上限）、`context <tokens|none>`（Pi）、`set [harness=<id>] model=<id> [thinking=<level>] [context=<tokens|none>]`、`reset [harness]`、`help`。单个允许模型写为字符串 `model`，多个写为 `models`。保存时保留其他设置项，默认写入系统级 `~/.pi/agent/settings.json`；若当前项目受信任且 `.pi/settings.json` 已定义 `pi-hc.subagent`，则写回项目覆盖层。未配置/非法策略提示也会指向该指令。
+
+### 非交互脚本（AI 自我配置）
+
+AI 需要自行修改 `pi-hc.subagent` 策略时，只能运行包内脚本，禁止直接编辑 `~/.pi/agent/settings.json` 或项目 `.pi/settings.json`：
+
+```sh
+node <pi-hc 包目录>/bin/pi-hc-settings.mjs [--scope auto|system|project] [--cwd <目录>] help
+node <pi-hc 包目录>/bin/pi-hc-settings.mjs harnesses
+node <pi-hc 包目录>/bin/pi-hc-settings.mjs show [harness]
+node <pi-hc 包目录>/bin/pi-hc-settings.mjs set harness=pi model=<provider/model> thinking=<off..max> [context=<tokens|none>]
+node <pi-hc 包目录>/bin/pi-hc-settings.mjs --harness example-external models <model1,model2>
+node <pi-hc 包目录>/bin/pi-hc-settings.mjs reset [harness]
+```
+
+脚本复用 `/pi-hc-settings` 的参数解析和原子写入（保留其他设置项、单个模型写 `model`、多个写 `models`、旧扁平键清除）。`--scope auto`（默认）在项目 `.pi/settings.json` 已定义 `pi-hc.subagent` 时写项目覆盖层，否则写系统级 `<agentDir>/settings.json`；也可显式指定 `system`/`project`。脚本运行在独立进程中，无法调用 Pi 的 `ctx.reload()`：写入后会提示当前 Pi 会话若未重新加载需运行 `/reload`。
+
+### 外部 harness 插件
+
+外部 harness 不内置在 pi-hc 中，而是由独立配置/插件提供。配置来源（按顺序合并，重复 harness id 会报错）：
+
+1. Pi 有效设置中的 `pi-hc.harnessPlugins` 数组（系统级 `~/.pi/agent/settings.json`，项目 `.pi/settings.json` 覆盖）；
+2. 环境变量 `PI_HC_HARNESS_PLUGINS`（按平台路径分隔符拆分）。
+
+每个条目可以是：
+
+- 插件文件路径（绝对路径、相对当前工作目录、`~/...` 或 `file://`）；
+- 包名（从当前工作目录解析，失败时回退到 pi-hc 的依赖）；
+- 内联 JSON 插件对象（仅支持纯数据字段，不能包含函数）。
+
+插件定义示例（JSON 文件）：
+
+```json
+{
+  "id": "my-harnesses",
+  "harnesses": [
+    {
+      "id": "example-external",
+      "name": "Example External",
+      "run": ["example-agent", "--no-open"],
+      "model": { "flag": "-m", "listArgs": ["models"] },
+      "ready": { "type": "osc-idle", "app": "example-agent" }
+    }
+  ]
+}
+```
+
+JS/ESM 模块可导出插件对象（default、命名 `plugin` 或 CommonJS `module.exports`），并可使用函数字段：
+
+- `model.flag`：追加到 `run` 后的模型参数开关（例如 `-m`）；`model.listArgs`（默认 `["models"]`）、`model.parse(stdout)` 或 `model.discover(ctx)` 控制模型列表发现。
+- `ready`：`{ "type": "terminal-live" }`（默认，终端 live 即发送 prompt）或 `{ "type": "osc-idle", "app"?: string }`（等待该程序 OSC 7501 上报 idle/done，可限定 app id）。
+- `prepareLaunch(ctx) -> { env?, args?, notes? } | void`：在创建任何终端/git 副作用之前运行；`ctx` 包含 `env`、`harness`、`model`、`pluginDir`、`agentDir`。返回值中的 `env` 只注入该子终端，`args` 追加到启动 argv，`notes` 显示在 `hc_agent` 结果中；抛错或返回非法结构会在创建终端前失败。示例用途包括为某个产品生成隔离配置、在子进程环境中关闭不需要的 MCP server 等；插件不得修改用户的全局配置。
+
+插件加载/校验失败、未知 harness id 或 `prepareLaunch` 失败都会在任何终端创建前报错。插件 id 不能使用保留的 `pi`。
+
+## 本地工具遥测（OpenTelemetry/OTLP）
+
+pi-hc 默认在本地记录工具调用遥测，直接使用 OpenTelemetry 官方 JS SDK 包（`@opentelemetry/api`、`@opentelemetry/core`、`@opentelemetry/sdk-trace-base`、`@opentelemetry/resources`、`@opentelemetry/semantic-conventions`、`@opentelemetry/otlp-transformer`）创建 span，并由官方 `JsonTraceSerializer` 序列化为 OTLP/JSON；只写本机文件，不配置远程 exporter、不联网、没有后台守护进程：
+
+- 记录位置：每行一个由官方 OTLP transformer 生成的 `ExportTraceServiceRequest`，由自定义本地 `SpanExporter` 写入 `<agentDir>/pi-hc/telemetry/events.jsonl`（默认 `~/.pi/agent/pi-hc/telemetry/events.jsonl`）；文件达到 5 MiB 时轮转到 `events.prev.jsonl`，目录权限 0700、文件权限 0600。span 由 `BasicTracerProvider` + `SimpleSpanProcessor` + `AlwaysOnSampler` 记录，不受外部 `OTEL_*` 采样/限制环境变量影响。
+- 记录范围：所有已注册的 pi-hc 工具（`hc_agent`、`hc_agents`、`hc_terminal`、`ask_user_question`）每次调用生成一个 span（span 名 `pi_hc.tool.<tool>`，`kind=1`）。属性包含 `pi_hc.tool.name`、白名单化的 `pi_hc.tool.action`、`pi_hc.outcome`（`ok`/error 对应 OTel status code 1/2）、`pi_hc.session.kind`（`root`/`child`）、`pi_hc.depth`、`pi_hc.harness`（仅 `hc_agent`）以及错误时的 `error.type`；资源属性含 `service.name=pi-hc`、`service.version`（包版本）、`telemetry.sdk.*`、`os.type`、`host.arch`。不记录 prompt、消息、命令文本、路径、目标 id、模型输出等载荷。
+- 汇总命令：
+
+```sh
+node <pi-hc 包目录>/bin/pi-hc-telemetry.mjs              # 默认 summary，文本表格
+node <pi-hc 包目录>/bin/pi-hc-telemetry.mjs summary --json
+node <pi-hc 包目录>/bin/pi-hc-telemetry.mjs summary --since 7d --tool hc_agents
+node <pi-hc 包目录>/bin/pi-hc-telemetry.mjs path          # 打印当前遥测文件路径
+node <pi-hc 包目录>/bin/pi-hc-telemetry.mjs help
+```
+
+`summary` 输出总调用次数、成功/失败次数、成功率、平均耗时、每个工具的 `errors` 与 `error types`，以及按 `action` 的细分统计（calls/ok/errors/success rate/avg duration）；`stats` 是 summary 的别名。`--since` 支持 `30m`/`24h`/`7d` 或 ISO 日期，`--tool` 只看某个工具。
+- 开关与容错：默认开启，设置环境变量 `PI_HC_TELEMETRY=off`（或 `0`/`false`/`disable`/`disabled`/`no`）关闭；写入失败只经 `swallow` 记录诊断，不影响工具结果，也不会阻塞工具执行。
 
 ## Git worktree（`hc_agent`）
 
@@ -108,6 +193,8 @@ tools: read, grep, find, ls
 
 - `PI_HC_TRACE`：将 `swallow` 捕获的诊断写到 stderr。
 - `PI_HC_LANG`：worker 行为文案与启动 warning 语言，默认 `zh`；设为 `en` 使用英文。
+- `PI_HC_TELEMETRY`：本地 OpenTelemetry 工具遥测开关，默认开启；设为 `off`（或 `0`/`false`/`disable`/`disabled`/`no`）关闭。
+- `PI_HC_HARNESS_PLUGINS`：外部 harness 插件列表（按平台路径分隔符分隔；也可用 Pi 设置 `pi-hc.harnessPlugins`）；每个条目是插件路径、包名或内联插件对象（内联仅支持 JSON 数据）。
 - `PI_HC_CONTEXT_WINDOW`：仅供子进程使用的上下文窗口覆盖（tokens），由 `hc_agent spawn` 的 `contextWindow` 参数通过 `terminal.run` 传给该子终端；不修改本地 `settings.json`、`models.json` 或 shell 环境。
 - `PI_HC_TERMINAL_PROMPT`：`hc_terminal` 的 shell 家族覆盖（`bash` / `zsh` / `fish` / `powershell` / `pwsh`），否则按 `$SHELL` 判断。
 - `PI_HC_TERM_IDLE_MS`：空闲 shell 第二次提醒阈值（默认 300000ms）。

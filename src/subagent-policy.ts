@@ -1,17 +1,21 @@
 /**
- * Subagent allowlist policy for `hc_agent`.
+ * Per-harness subagent policy for `hc_agent`.
  *
- * The policy is read from Pi's effective merged settings (`pi.getSettings()`) under
- * `pi-hc.subagent`: system-level settings live in `<agentDir>/settings.json` (usually
- * `~/.pi/agent/settings.json`), and a project `.pi/settings.json` overrides the system-level
- * value when present, matching Pi's normal settings precedence. When the policy is missing or
- * invalid, spawn/fork/resume fail before any terminal work and tell the caller to ask the user
- * to configure it first.
+ * Pi is the first-class harness and keeps the rich policy (models, thinkingLevels, contextWindow)
+ * under `pi-hc.subagent.harnesses.pi`. External harnesses are supplied by harness plugins and may
+ * optionally allowlist models under `pi-hc.subagent.harnesses.<harness>.models`. Legacy flat
+ * `pi-hc.subagent.models` settings are intentionally not supported (breaking change).
+ *
+ * The policy comes from Pi's effective merged settings (`pi.getSettings()`): system-level
+ * `<agentDir>/settings.json` with project `.pi/settings.json` overriding it when present.
  */
+import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { platformPaths } from './platform-paths.ts';
 import { isThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from './thinking.ts';
 
+export const PI_HARNESS_ID = 'pi';
+
+/** Pi first-class harness policy. */
 export interface SubagentPolicy {
   /** Exact allowed `provider/model` ids (or bare model ids when that is how Pi names them). */
   models: string[];
@@ -21,6 +25,21 @@ export interface SubagentPolicy {
   contextWindow: number | null;
 }
 
+/** Second-class external harness policy (optional model allowlist). */
+export interface ExternalSubagentPolicy {
+  models: string[];
+}
+
+export interface ParsedSubagentSettings {
+  pi: SubagentPolicy | null;
+  external: Record<string, ExternalSubagentPolicy>;
+}
+
+export type SubagentSettingsParseResult =
+  | { ok: true; settings: ParsedSubagentSettings }
+  | { ok: false; kind: 'unconfigured' }
+  | { ok: false; kind: 'invalid'; error: string };
+
 export type SubagentPolicyParseResult =
   | { ok: true; policy: SubagentPolicy }
   | { ok: false; kind: 'unconfigured' }
@@ -29,6 +48,10 @@ export type SubagentPolicyParseResult =
 export type SubagentPolicyLoadResult =
   | { ok: true; path: string; policy: SubagentPolicy }
   | { ok: false; kind: 'unconfigured' | 'invalid'; path: string; message: string };
+
+export type ExternalPolicyLoadResult =
+  | { ok: true; path: string; configured: boolean; policy: ExternalSubagentPolicy }
+  | { ok: false; kind: 'invalid'; path: string; message: string };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -107,24 +130,28 @@ export function sanitizeThinkingLevels(raw: unknown): ThinkingLevel[] {
   return THINKING_LEVELS.filter((level) => levels.has(level));
 }
 
-function parseModelList(section: Record<string, unknown>): { ok: true; models: string[] } | { ok: false; error: string } {
-  const hasModels = section.models !== undefined && section.models !== null && section.models !== '';
-  const hasModel = section.model !== undefined && section.model !== null && section.model !== '';
-  if (hasModels && hasModel) {
-    return { ok: false, error: 'use either pi-hc.subagent.models or pi-hc.subagent.model, not both' };
-  }
-  const raw = hasModels ? section.models : section.model;
+function parseModelEntries(
+  raw: unknown,
+  prefix: string,
+  opts: { required: boolean; singleModelField?: boolean },
+): { ok: true; models: string[] } | { ok: false; error: string } {
   if (raw === undefined || raw === null || raw === '') {
-    return { ok: false, error: 'pi-hc.subagent.models is required (array of allowed provider/model ids; e.g. ["magpie/auto/deepseek-v4.1-flash"])' };
+    if (opts.required) {
+      return { ok: false, error: `${prefix} is required (array of allowed provider/model ids; e.g. ["magpie/auto/deepseek-v4.1-flash"])` };
+    }
+    return { ok: true, models: [] };
+  }
+  if (opts.singleModelField && typeof raw !== 'string') {
+    return { ok: false, error: `${prefix} must be a non-empty string` };
   }
   const entries = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : null;
   if (!entries || entries.length === 0) {
-    return { ok: false, error: 'pi-hc.subagent.models must be a non-empty array of model ids (or use pi-hc.subagent.model as a single string)' };
+    return { ok: false, error: `${prefix} must be a non-empty array of model ids (or use ${prefix.replace(/s$/, '')} as a single string)` };
   }
   const models: string[] = [];
   for (const entry of entries) {
     if (typeof entry !== 'string' || !entry.trim()) {
-      return { ok: false, error: 'pi-hc.subagent.models entries must be non-empty model id strings' };
+      return { ok: false, error: `${prefix} entries must be non-empty model id strings` };
     }
     const trimmed = entry.trim();
     if (!models.includes(trimmed)) models.push(trimmed);
@@ -132,51 +159,54 @@ function parseModelList(section: Record<string, unknown>): { ok: true; models: s
   return { ok: true, models };
 }
 
-function parseThinkingLevels(section: Record<string, unknown>): { ok: true; levels: ThinkingLevel[] } | { ok: false; error: string } {
+function parsePiModelList(section: Record<string, unknown>, prefix: string): { ok: true; models: string[] } | { ok: false; error: string } {
+  const hasModels = section.models !== undefined && section.models !== null && section.models !== '';
+  const hasModel = section.model !== undefined && section.model !== null && section.model !== '';
+  if (hasModels && hasModel) {
+    return { ok: false, error: `use either ${prefix}.models or ${prefix}.model, not both` };
+  }
+  if (!hasModels && !hasModel) {
+    return { ok: false, error: `${prefix}.models is required (array of allowed provider/model ids; e.g. ["magpie/auto/deepseek-v4.1-flash"])` };
+  }
+  return parseModelEntries(hasModels ? section.models : section.model, hasModels ? `${prefix}.models` : `${prefix}.model`, { required: true });
+}
+
+function parseThinkingLevels(section: Record<string, unknown>, prefix: string): { ok: true; levels: ThinkingLevel[] } | { ok: false; error: string } {
   const raw = section.thinkingLevels;
   if (raw === undefined || raw === null || raw === '') {
-    return { ok: false, error: `pi-hc.subagent.thinkingLevels is required (non-empty array of ${THINKING_LEVELS.join('/')})` };
+    return { ok: false, error: `${prefix}.thinkingLevels is required (non-empty array of ${THINKING_LEVELS.join('/')})` };
   }
   if (!Array.isArray(raw) || raw.length === 0) {
-    return { ok: false, error: `pi-hc.subagent.thinkingLevels must be a non-empty array of ${THINKING_LEVELS.join('/')}` };
+    return { ok: false, error: `${prefix}.thinkingLevels must be a non-empty array of ${THINKING_LEVELS.join('/')}` };
   }
   const levels: ThinkingLevel[] = [];
   for (const entry of raw) {
     const trimmed = typeof entry === 'string' ? entry.trim() : '';
     if (!isThinkingLevel(trimmed)) {
-      return { ok: false, error: `pi-hc.subagent.thinkingLevels contains invalid level "${String(entry)}"; expected one of ${THINKING_LEVELS.join(', ')}` };
+      return { ok: false, error: `${prefix}.thinkingLevels contains invalid level "${String(entry)}"; expected one of ${THINKING_LEVELS.join(', ')}` };
     }
     if (!levels.includes(trimmed)) levels.push(trimmed);
   }
   return { ok: true, levels };
 }
 
-function parseContextWindow(section: Record<string, unknown>): { ok: true; contextWindow: number | null } | { ok: false; error: string } {
+function parseContextWindow(section: Record<string, unknown>, prefix: string): { ok: true; contextWindow: number | null } | { ok: false; error: string } {
   const raw = section.contextWindow;
   if (raw === undefined || raw === null || raw === '') return { ok: true, contextWindow: null };
   if (!isPositiveContextWindow(raw)) {
-    return { ok: false, error: 'pi-hc.subagent.contextWindow must be a positive integer (tokens)' };
+    return { ok: false, error: `${prefix}.contextWindow must be a positive integer (tokens)` };
   }
   return { ok: true, contextWindow: raw };
 }
 
-/** Parse the `pi-hc.subagent` section from a parsed system settings object. */
-export function parseSubagentPolicySettings(settings: unknown): SubagentPolicyParseResult {
-  if (settings === undefined || settings === null) return { ok: false, kind: 'unconfigured' };
-  if (!isRecord(settings)) return { ok: false, kind: 'invalid', error: 'system settings must be a JSON object' };
-  const root = settings['pi-hc'];
-  if (root === undefined || root === null) return { ok: false, kind: 'unconfigured' };
-  if (!isRecord(root)) return { ok: false, kind: 'invalid', error: 'pi-hc must be an object' };
-  const section = root.subagent;
-  if (section === undefined || section === null) return { ok: false, kind: 'unconfigured' };
-  if (!isRecord(section)) return { ok: false, kind: 'invalid', error: 'pi-hc.subagent must be an object' };
-
-  const models = parseModelList(section);
-  if (!models.ok) return { ok: false, kind: 'invalid', error: models.error };
-  const thinking = parseThinkingLevels(section);
-  if (!thinking.ok) return { ok: false, kind: 'invalid', error: thinking.error };
-  const context = parseContextWindow(section);
-  if (!context.ok) return { ok: false, kind: 'invalid', error: context.error };
+function parsePiSection(section: Record<string, unknown>): { ok: true; policy: SubagentPolicy } | { ok: false; error: string } {
+  const prefix = `pi-hc.subagent.harnesses.${PI_HARNESS_ID}`;
+  const models = parsePiModelList(section, prefix);
+  if (!models.ok) return { ok: false, error: models.error };
+  const thinking = parseThinkingLevels(section, prefix);
+  if (!thinking.ok) return { ok: false, error: thinking.error };
+  const context = parseContextWindow(section, prefix);
+  if (!context.ok) return { ok: false, error: context.error };
   return {
     ok: true,
     policy: {
@@ -187,10 +217,81 @@ export function parseSubagentPolicySettings(settings: unknown): SubagentPolicyPa
   };
 }
 
+function parseExternalSection(harnessId: string, section: Record<string, unknown>): { ok: true; policy: ExternalSubagentPolicy } | { ok: false; error: string } {
+  const prefix = `pi-hc.subagent.harnesses.${harnessId}`;
+  const piOnly = ['thinkingLevels', 'contextWindow', 'maxThinking'].filter((key) => section[key] !== undefined && section[key] !== null);
+  if (piOnly.length > 0) {
+    return { ok: false, error: `${prefix}.${piOnly.join('/')} are only supported for the "pi" harness` };
+  }
+  const hasModels = section.models !== undefined && section.models !== null && section.models !== '';
+  const hasModel = section.model !== undefined && section.model !== null && section.model !== '';
+  if (hasModels && hasModel) {
+    return { ok: false, error: `use either ${prefix}.models or ${prefix}.model, not both` };
+  }
+  if (!hasModels && !hasModel) return { ok: true, policy: { models: [] } };
+  const parsed = parseModelEntries(
+    hasModels ? section.models : section.model,
+    hasModels ? `${prefix}.models` : `${prefix}.model`,
+    { required: false, singleModelField: !hasModels },
+  );
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+  return { ok: true, policy: { models: parsed.models } };
+}
+
+/** Parse per-harness policies from the effective settings object. */
+export function parseSubagentSettings(settings: unknown): SubagentSettingsParseResult {
+  if (settings === undefined || settings === null) return { ok: false, kind: 'unconfigured' };
+  if (!isRecord(settings)) return { ok: false, kind: 'invalid', error: 'system settings must be a JSON object' };
+  const root = settings['pi-hc'];
+  if (root === undefined || root === null) return { ok: false, kind: 'unconfigured' };
+  if (!isRecord(root)) return { ok: false, kind: 'invalid', error: 'pi-hc must be an object' };
+  const section = root.subagent;
+  if (section === undefined || section === null) return { ok: false, kind: 'unconfigured' };
+  if (!isRecord(section)) return { ok: false, kind: 'invalid', error: 'pi-hc.subagent must be an object' };
+
+  if (section.harnesses === undefined || section.harnesses === null) {
+    const legacy = ['model', 'models', 'thinkingLevels', 'contextWindow'].some((key) => section[key] !== undefined);
+    return {
+      ok: false,
+      kind: 'invalid',
+      error: legacy
+        ? 'pi-hc.subagent.harnesses is required; legacy flat pi-hc.subagent settings are no longer supported'
+        : 'pi-hc.subagent.harnesses is required',
+    };
+  }
+  if (!isRecord(section.harnesses)) return { ok: false, kind: 'invalid', error: 'pi-hc.subagent.harnesses must be an object' };
+
+  let pi: SubagentPolicy | null = null;
+  const external: Record<string, ExternalSubagentPolicy> = {};
+  for (const [harnessId, raw] of Object.entries(section.harnesses)) {
+    if (!harnessId.trim()) return { ok: false, kind: 'invalid', error: 'pi-hc.subagent.harnesses keys must be non-empty harness ids' };
+    if (!isRecord(raw)) return { ok: false, kind: 'invalid', error: `pi-hc.subagent.harnesses.${harnessId} must be an object` };
+    if (harnessId === PI_HARNESS_ID) {
+      const parsed = parsePiSection(raw);
+      if (!parsed.ok) return { ok: false, kind: 'invalid', error: parsed.error };
+      pi = parsed.policy;
+    } else {
+      const parsed = parseExternalSection(harnessId, raw);
+      if (!parsed.ok) return { ok: false, kind: 'invalid', error: parsed.error };
+      external[harnessId] = parsed.policy;
+    }
+  }
+  return { ok: true, settings: { pi, external } };
+}
+
+/** Parse just the Pi policy section (kept as a focused helper for tests/other code). */
+export function parseSubagentPolicySettings(settings: unknown): SubagentPolicyParseResult {
+  const parsed = parseSubagentSettings(settings);
+  if (!parsed.ok) return parsed;
+  if (!parsed.settings.pi) return { ok: false, kind: 'unconfigured' };
+  return { ok: true, policy: parsed.settings.pi };
+}
+
 export function subagentSettingsPath(env: NodeJS.ProcessEnv = process.env): string {
-  const root = typeof env.PI_CODING_AGENT_DIR === 'string' && env.PI_CODING_AGENT_DIR.trim()
+  const override = typeof env.PI_CODING_AGENT_DIR === 'string' && env.PI_CODING_AGENT_DIR.trim()
     ? env.PI_CODING_AGENT_DIR.trim()
-    : platformPaths.agentDataDir;
+    : '';
+  const root = override || join(homedir(), '.pi', 'agent');
   return join(root, 'settings.json');
 }
 
@@ -198,34 +299,88 @@ export function subagentPolicyExample(): string {
   return JSON.stringify({
     'pi-hc': {
       subagent: {
-        models: ['magpie/auto/deepseek-v4.1-flash'],
-        thinkingLevels: ['low', 'medium', 'high'],
-        contextWindow: 200_000,
+        harnesses: {
+          pi: {
+            models: ['magpie/auto/deepseek-v4.1-flash'],
+            thinkingLevels: ['low', 'medium', 'high'],
+            contextWindow: 200_000,
+          },
+          'example-external': {
+            models: ['example/model-a'],
+          },
+        },
       },
     },
   }, null, 2);
 }
 
-export function unconfiguredPolicyMessage(path: string): string {
-  return `Error: pi-hc subagent policy is not configured. Ask the user to configure "pi-hc.subagent" in Pi settings before delegating (the user can also run /pi-hc-settings in Pi's input box to configure it interactively): system-level settings live at ${path}, and a project .pi/settings.json override takes precedence when present. Set "models" (array of exact provider/model ids; or "model" as a single string), "thinkingLevels" (allowed levels), and optional "contextWindow" (default and maximum tokens). Example:\n${subagentPolicyExample()}`;
+export interface PolicyEvaluateOptions {
+  settingsPath?: string;
+  /** Absolute path to the bundled non-interactive settings script (`bin/pi-hc-settings.mjs`). */
+  scriptPath?: string;
 }
 
-function invalidPolicyMessage(path: string, reason: string): string {
-  return `Error: invalid pi-hc subagent policy in effective Pi settings (system-level ${path}; project .pi/settings.json overrides it when present): ${reason}. Ask the user to fix the effective Pi settings before delegating (the user can also run /pi-hc-settings in Pi's input box to configure it interactively). Expected shape:\n${subagentPolicyExample()}`;
+function scriptHint(scriptPath: string | undefined): string {
+  if (!scriptPath) return '';
+  return ` Do not edit settings files directly; the only supported self-service configuration is the bundled script (run with node): ${scriptPath} show | harnesses | set harness=<id> model=<provider/model> ... | reset [harness].`;
 }
 
-/** Evaluate the policy from Pi's effective settings (`pi.getSettings()`: system + project override). */
+export function unconfiguredPolicyMessage(
+  path: string,
+  harnessId: string = PI_HARNESS_ID,
+  scriptPath?: string,
+): string {
+  const key = `pi-hc.subagent.harnesses.${harnessId}`;
+  const settingHint = harnessId === PI_HARNESS_ID
+    ? 'Set "models" (array of exact provider/model ids; or "model" as a single string), "thinkingLevels" (allowed levels), and optional "contextWindow" (default and maximum tokens).'
+    : 'Set optional "models" (array of allowed provider/model ids).';
+  return `Error: pi-hc subagent policy for harness "${harnessId}" is not configured. Ask the user to configure "${key}" in Pi settings before delegating, or if the user asked you to configure it yourself, use the bundled script only (never edit settings files directly):${scriptHint(scriptPath)} The user can also run /pi-hc-settings in Pi's input box to configure it interactively. System-level settings live at ${path}, and a project .pi/settings.json override takes precedence when present. ${settingHint}\nPolicy shape:\n${subagentPolicyExample()}`;
+}
+
+function invalidPolicyMessage(path: string, reason: string, scriptPath?: string): string {
+  return `Error: invalid pi-hc subagent policy in effective Pi settings (system-level ${path}; project .pi/settings.json overrides it when present): ${reason}. Ask the user to fix the effective Pi settings before delegating (the user can also run /pi-hc-settings in Pi's input box to configure it interactively), or repair it yourself only through the bundled script and never by editing settings files directly:${scriptHint(scriptPath)} Expected shape:\n${subagentPolicyExample()}`;
+}
+
+/** Evaluate the Pi policy from Pi's effective settings (`pi.getSettings()`: system + project override). */
 export function evaluateSubagentPolicySettings(
   settings: unknown,
-  opts: { settingsPath?: string } = {},
+  opts: PolicyEvaluateOptions = {},
 ): SubagentPolicyLoadResult {
   const path = opts.settingsPath ?? subagentSettingsPath();
-  const result = parseSubagentPolicySettings(settings);
-  if (result.ok) return { ok: true, path, policy: result.policy };
-  if (result.kind === 'unconfigured') {
-    return { ok: false, kind: 'unconfigured', path, message: unconfiguredPolicyMessage(path) };
+  const result = parseSubagentSettings(settings);
+  if (!result.ok) {
+    if (result.kind === 'unconfigured') {
+      return { ok: false, kind: 'unconfigured', path, message: unconfiguredPolicyMessage(path, PI_HARNESS_ID, opts.scriptPath) };
+    }
+    return { ok: false, kind: 'invalid', path, message: invalidPolicyMessage(path, result.error, opts.scriptPath) };
   }
-  return { ok: false, kind: 'invalid', path, message: invalidPolicyMessage(path, result.error) };
+  if (!result.settings.pi) {
+    return { ok: false, kind: 'unconfigured', path, message: unconfiguredPolicyMessage(path, PI_HARNESS_ID, opts.scriptPath) };
+  }
+  return { ok: true, path, policy: result.settings.pi };
+}
+
+/**
+ * Evaluate an external harness policy. External policy is optional: an absent entry yields an
+ * empty allowlist (launch Herdr `run` unchanged, reject explicit models). Invalid policy
+ * structure still fails before any terminal side effect.
+ */
+export function evaluateExternalPolicySettings(
+  settings: unknown,
+  harnessId: string,
+  opts: PolicyEvaluateOptions = {},
+): ExternalPolicyLoadResult {
+  const path = opts.settingsPath ?? subagentSettingsPath();
+  const result = parseSubagentSettings(settings);
+  if (!result.ok) {
+    if (result.kind === 'unconfigured') {
+      return { ok: true, path, configured: false, policy: { models: [] } };
+    }
+    return { ok: false, kind: 'invalid', path, message: invalidPolicyMessage(path, result.error, opts.scriptPath) };
+  }
+  const policy = result.settings.external[harnessId];
+  if (!policy) return { ok: true, path, configured: false, policy: { models: [] } };
+  return { ok: true, path, configured: true, policy };
 }
 
 /** All thinking levels at or below the selected ceiling (intensity): e.g. high → off..high. */
@@ -261,7 +416,7 @@ export function formatThinkingAllowlist(levels: readonly ThinkingLevel[]): strin
 export function assertPolicyModel(model: string, policy: SubagentPolicy, context = 'model'): void {
   if (policy.models.includes(model)) return;
   throw new Error(
-    `${context} "${model}" is not allowed by pi-hc.subagent policy; allowed models: ${policy.models.join(', ')}.`,
+    `${context} "${model}" is not allowed by pi-hc.subagent.harnesses.pi policy; allowed models: ${policy.models.join(', ')}.`,
   );
 }
 
@@ -283,7 +438,7 @@ export function resolveSpawnPolicyModel(
 export function assertPolicyThinking(thinking: ThinkingLevel, policy: SubagentPolicy): void {
   if (policy.thinkingLevels.includes(thinking)) return;
   throw new Error(
-    `Thinking level "${thinking}" is not allowed by pi-hc.subagent policy; allowed thinking levels: ${policy.thinkingLevels.join(', ')}.`,
+    `Thinking level "${thinking}" is not allowed by pi-hc.subagent.harnesses.pi policy; allowed thinking levels: ${policy.thinkingLevels.join(', ')}.`,
   );
 }
 
@@ -308,8 +463,29 @@ export function resolvePolicyContextWindow(policy: SubagentPolicy, requested: nu
   if (policy.contextWindow === null) return requested;
   if (requested !== null && requested > policy.contextWindow) {
     throw new Error(
-      `contextWindow ${requested} exceeds configured pi-hc.subagent.contextWindow limit ${policy.contextWindow}.`,
+      `contextWindow ${requested} exceeds configured pi-hc.subagent.harnesses.pi.contextWindow limit ${policy.contextWindow}.`,
     );
   }
   return requested ?? policy.contextWindow;
+}
+
+export function assertExternalPolicyModel(model: string, policy: ExternalSubagentPolicy, harnessId: string): void {
+  if (policy.models.includes(model)) return;
+  const allowed = policy.models.length > 0
+    ? `allowed models: ${policy.models.join(', ')}`
+    : `configure models under pi-hc.subagent.harnesses.${harnessId}.models with /pi-hc-settings, or omit "model" to use the Herdr launch command`;
+  throw new Error(`model "${model}" is not allowed by pi-hc.subagent.harnesses.${harnessId} policy; ${allowed}.`);
+}
+
+/** External harness model resolution: explicit model must be allowlisted; else first allowed or null (Herdr default). */
+export function resolveExternalSpawnPolicyModel(
+  policy: ExternalSubagentPolicy,
+  opts: { harnessId: string; explicitModel?: string | null },
+): string | null {
+  const chosen = typeof opts.explicitModel === 'string' ? opts.explicitModel.trim() : '';
+  if (chosen) {
+    assertExternalPolicyModel(chosen, policy, opts.harnessId);
+    return chosen;
+  }
+  return policy.models[0] ?? null;
 }

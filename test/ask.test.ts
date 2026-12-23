@@ -12,6 +12,7 @@ import {
   type DialogConfig, type DialogOutcome, type DialogState, type KeybindingsLike, type MinimalTheme,
 } from '../src/ask-dialog.ts';
 import {
+  ASK_PARAMETERS,
   DECLINE_TEXT, formatAskContent, hasAskUi, noUiResult, optionLines, parseChoice,
   prepareAsk, prepareAskArguments, runAsk, type AskAnswer, type AskQuestion, type AskSpec, type AskUi,
 } from '../src/ask-user.ts';
@@ -603,4 +604,40 @@ test('runAsk: multi-select + Other keeps the toggled labels alongside the custom
   assert.deepEqual(answer.selected, ['Redis', 'Postgres']);
   assert.equal(answer.customInput, 'and a sidecar');
   assert.match(result.content[0]?.text ?? '', /"Which database\?"="Redis, Postgres" user notes: and a sidecar/);
+});
+
+
+test('ask_user_question schema bounds options/questions and documents nested fields', () => {
+  interface TestSchemaProperty {
+    minItems?: number;
+    maxItems?: number;
+    maximum?: number;
+    minLength?: number;
+    maxLength?: number;
+    default?: unknown;
+    description?: string;
+    items?: { properties?: Record<string, TestSchemaProperty> };
+  }
+  const schema = ASK_PARAMETERS as unknown as {
+    properties: Record<string, TestSchemaProperty>;
+  };
+  const props = schema.properties;
+  assert.equal(props.options!.minItems, 2);
+  assert.equal(props.options!.maxItems, 5);
+  assert.equal(props.questions!.minItems, 1);
+  assert.equal(props.questions!.maxItems, 4);
+  assert.equal(props.recommended!.maximum, 4);
+  assert.match(props.options!.description ?? '', /2-5 choices/);
+  const nested = props.questions!.items!.properties!;
+  assert.equal(nested.options!.minItems, 2);
+  assert.equal(nested.options!.maxItems, 5);
+  assert.equal(nested.recommended!.maximum, 4);
+  assert.match(nested.multi!.description ?? '', /default false/);
+  assert.match(nested.allowOther!.description ?? '', /default true/);
+  assert.match(nested.question!.description ?? '', /Question text/);
+  assert.equal(nested.options!.items!.properties!.label!.minLength, 1);
+  assert.equal(nested.options!.items!.properties!.label!.maxLength, 60);
+  assert.equal(Value.Check(ASK_PARAMETERS, { question: 'Pick', options: [{ label: 'A' }] }), false, 'one option is rejected by schema');
+  assert.equal(Value.Check(ASK_PARAMETERS, { questions: [] }), false, 'empty questions array is rejected by schema');
+  assert.equal(Value.Check(ASK_PARAMETERS, { question: 'Pick', options: [{ label: 'A' }, { label: 'B' }], recommended: 5 }), false, 'out-of-range recommended is rejected by schema');
 });

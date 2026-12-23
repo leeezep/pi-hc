@@ -1,7 +1,7 @@
 /** Lean subagent tool: hc terminal launch, PTY prompt send, profile args, cleanup and resume. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,8 +22,12 @@ const execute = (pi: FakePi, params: Record<string, unknown>, ctx: unknown = { c
   pi.tools.get('hc_agent')!.execute!('tc', params, undefined, undefined, ctx) as Promise<ToolResult>;
 
 const DEFAULT_TEST_SUBAGENT_POLICY = {
-  models: ['magpie/model-x', 'anthropic/claude-sonnet', 'magpie/parent-model'],
-  thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  harnesses: {
+    pi: {
+      models: ['magpie/model-x', 'anthropic/claude-sonnet', 'magpie/parent-model'],
+      thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    },
+  },
 };
 
 function setPiHc(pi: FakePi, patch: Record<string, unknown>): void {
@@ -102,7 +106,7 @@ test('subagent spawn: launches a core terminal with agent/task labels, waits for
   assert.equal(run.name, 'fix-bug');
   assert.equal(run.env!.PI_HC_CONTEXT_WINDOW, undefined);
   assert.deepEqual(run.labels, {
-    'pihc.agent': '1', 'pihc.depth': '1', 'pihc.max-depth': '2', 'pihc.task': 'fix bug',
+    'pihc.agent': '1', 'pihc.harness': 'pi', 'pihc.depth': '1', 'pihc.max-depth': '2', 'pihc.task': 'fix bug',
   });
   assert.deepEqual(sendCalls, [{ target: 't2', text: 'do the thing' }], 'prompt goes through terminal.send, not a pipe');
   assert.equal(result.details.paneId, 't2');
@@ -215,13 +219,15 @@ test('subagent spawn: thinking is required; model :level suffix must match; rest
   assert.match(toolDescription, /pi-hc\.subagent/);
   assert.match(toolDescription, /project `?\.pi\/settings\.json`? overrides/i);
   assert.match(toolDescription, /ask the user to configure it first/i);
-  assert.match(tool.promptSnippet ?? '', /thinking is required/i);
-  assert.match(tool.promptSnippet ?? '', /system subagent policy required/i);
-  assert.match(tool.promptSnippet ?? '', /worktree/i);
+  assert.match(toolDescription, /never edit Pi settings files directly/i);
+  assert.match(tool.promptSnippet ?? '', /required thinking/i);
+  assert.match(tool.promptSnippet ?? '', /per-harness policy/i);
+  assert.match(tool.promptSnippet ?? '', /plugin external harnesses are second-class/i);
   assert.match(tool.promptSnippet ?? '', /fork/i);
   assert.ok(tool.promptGuidelines?.some((line) => /`thinking` is REQUIRED/.test(line) && /DeepSeek V4\.1/.test(line) && /architecture design/.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /model :level suffix/.test(line) && /must match thinking/.test(line)));
-  assert.ok(tool.promptGuidelines?.some((line) => /pi-hc\.subagent/.test(line) && /not configured/i.test(line) && /ask the user to configure it first/i.test(line)));
+  assert.ok(tool.promptGuidelines?.some((line) => /pi-hc\.subagent/.test(line) && /missing or invalid/i.test(line) && /never edit settings files directly/i.test(line) && /bin\/pi-hc-settings\.mjs/.test(line) && /--scope project/.test(line)));
+  assert.ok(tool.promptGuidelines?.some((line) => /harnessPlugins/.test(line) && /PI_HC_HARNESS_PLUGINS/.test(line) && /do not edit settings directly/i.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /project \.pi\/settings\.json override takes precedence/i.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /sibling workers/i.test(line) && /direct children/i.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /worktree "create"/.test(line) && /worktree "open"/.test(line) && /resume reuses/i.test(line)));
@@ -233,9 +239,9 @@ test('subagent spawn: thinking is required; model :level suffix must match; rest
   assert.match((properties.worktree as { description: string }).description, /Cannot be combined with cwd or tab/);
   assert.match((properties.worktree as { description: string }).description, /not accepted by resume/);
   assert.match((properties.worktree_path as { description: string }).description, /exactly one/);
-  assert.match((properties.model as { description: string }).description, /pi-hc\.subagent allowlist/);
-  assert.match((properties.thinking as { description: string }).description, /pi-hc\.subagent\.thinkingLevels/);
-  assert.match((properties.contextWindow as { description: string }).description, /pi-hc\.subagent\.contextWindow/);
+  assert.match((properties.model as { description: string }).description, /pi-hc\.subagent\.harnesses\.pi\.models/);
+  assert.match((properties.thinking as { description: string }).description, /pi-hc\.subagent\.harnesses\.pi\.thinkingLevels/);
+  assert.match((properties.contextWindow as { description: string }).description, /pi-hc\.subagent\.harnesses\.pi\.contextWindow/);
 
   await assert.rejects(
     execute(pi, { action: 'spawn', description: 'missing thinking', prompt: 'p', model: ':high' }, { cwd: repo }),
@@ -406,7 +412,7 @@ test('subagent policy: missing or invalid effective config blocks spawn/fork/res
     execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium' }, { cwd: repo }),
     /invalid pi-hc subagent policy in effective Pi settings.*pi-hc\.subagent must be an object.*Ask the user to fix the effective Pi settings/s,
   );
-  pi.settings['pi-hc'] = { subagent: { models: ['magpie/model-x'] } };
+  pi.settings['pi-hc'] = { subagent: { harnesses: { pi: { models: ['magpie/model-x'] } } } };
   await assert.rejects(
     execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium' }, { cwd: repo }),
     /invalid pi-hc subagent policy.*thinkingLevels is required/s,
@@ -419,7 +425,7 @@ test('subagent policy: effective settings override the system-level file and enf
   // A raw system-level file allowing an expensive model/thinking must lose to Pi's effective
   // merged settings (project override), which is what pi.getSettings() exposes.
   writeFileSync(join(home.path, 'settings.json'), JSON.stringify({
-    'pi-hc': { subagent: { models: ['magpie/expensive'], thinkingLevels: ['max'] } },
+    'pi-hc': { subagent: { harnesses: { pi: { models: ['magpie/expensive'], thinkingLevels: ['max'] } } } },
   }));
   const sessionFile = join(repo, 'policy-child.jsonl');
   writeFileSync(sessionFile, '{}\n');
@@ -438,9 +444,13 @@ test('subagent policy: effective settings override the system-level file and enf
   const pi = fakePi();
   pi.settings['pi-hc'] = {
     subagent: {
-      model: 'magpie/cheap',
-      thinkingLevels: ['low', 'medium', 'high'],
-      contextWindow: 100_000,
+      harnesses: {
+        pi: {
+          model: 'magpie/cheap',
+          thinkingLevels: ['low', 'medium', 'high'],
+          contextWindow: 100_000,
+        },
+      },
     },
   };
   registerSubagentTool(pi as never, { client, env: base, extPath: '/ext.ts', getSessionId: () => 'master', readinessTimeoutMs: 500 });
@@ -448,15 +458,15 @@ test('subagent policy: effective settings override the system-level file and enf
 
   await assert.rejects(
     execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium', model: 'magpie/expensive' }, ctx),
-    /model "magpie\/expensive" is not allowed by pi-hc\.subagent policy; allowed models: magpie\/cheap/,
+    /model "magpie\/expensive" is not allowed by pi-hc\.subagent\.harnesses\.pi policy; allowed models: magpie\/cheap/,
   );
   await assert.rejects(
     execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'max', model: 'magpie/cheap' }, ctx),
-    /Thinking level "max" is not allowed by pi-hc\.subagent policy; allowed thinking levels: low, medium, high/,
+    /Thinking level "max" is not allowed by pi-hc\.subagent\.harnesses\.pi policy; allowed thinking levels: low, medium, high/,
   );
   await assert.rejects(
     execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'high', model: 'magpie/cheap', contextWindow: 200_000 }, ctx),
-    /contextWindow 200000 exceeds configured pi-hc\.subagent\.contextWindow limit 100000/,
+    /contextWindow 200000 exceeds configured pi-hc\.subagent\.harnesses\.pi\.contextWindow limit 100000/,
   );
   assert.equal(runs.length, 0, 'policy violations never create a terminal');
 
@@ -499,7 +509,7 @@ test('subagent policy: effective settings override the system-level file and enf
   });
   await assert.rejects(
     execute(pi, { action: 'resume', taskId: 'task-policy-bad' }, ctx),
-    /model "magpie\/expensive" is not allowed by pi-hc\.subagent policy/,
+    /model "magpie\/expensive" is not allowed by pi-hc\.subagent\.harnesses\.pi policy/,
   );
   assert.equal(runs.length, 2, 'resume policy violation never creates a terminal');
 });
@@ -1134,4 +1144,317 @@ test('subagent spawn worktree returns prepare errors without spawning or rollbac
   );
   assert.equal(runCalls, 0);
   assert.equal(rollbackCalls, 0);
+});
+
+function writeHarnessPlugin(home: TempHome, mode: 'normal' | 'failing-prepare' = 'normal'): string {
+  const dir = join(home.path, 'plugins');
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, 'external-plugin.cjs');
+  const prepareLaunch = mode === 'failing-prepare'
+    ? "prepareLaunch() { throw new Error('MCP configuration failed'); }"
+    : `prepareLaunch() {
+        return {
+          env: { OPENCODE_TEST_MANAGED_CONFIG_DIR: '/tmp/pi-hc-external-managed' },
+          notes: ['external MCP: disabled (2 servers; set EXTERNAL_MCP=on to opt out)'],
+        };
+      }`;
+  writeFileSync(path, `module.exports = {
+  id: 'test-harness-plugin',
+  harnesses: [
+    {
+      id: 'codefree-o',
+      name: 'CodeFree-O',
+      run: ['codefree-o', '--no-open'],
+      ready: { type: 'osc-idle', app: 'codefree-o' },
+      model: { flag: '-m' },
+      ${prepareLaunch},
+    },
+    { id: 'claude', name: 'Claude Code', run: ['claude'] },
+  ],
+};`, 'utf8');
+  return path;
+}
+
+test('subagent spawn external harness: launches plugin harness with model flag, prepare env/notes, hc prompt and history', async (t) => {
+  const { home, repo, base } = setup(t);
+  const pluginPath = writeHarnessPlugin(home);
+  const runCalls: Array<Parameters<CoreClientLike['run']>[0]> = [];
+  const sendCalls: Array<{ target: string; text: string }> = [];
+  let current = terminalInfo({ id: 't2', parent: 't0', labels: {} });
+  const client = fakeCore({
+    run: async (opts) => {
+      runCalls.push(opts);
+      current = terminalInfo({
+        id: 't2', parent: 't0', state: 'live', status: 'idle', statusApp: 'codefree-o', labels: { ...opts.labels },
+      });
+      return current;
+    },
+    getTerminal: async (id) => (id === 't2' ? current : null),
+    send: async (target, text) => { sendCalls.push({ target, text }); },
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  pi.settings['pi-hc'] = {
+    subagent: {
+      harnesses: {
+        'codefree-o': { models: ['codefree/a', 'codefree/b'] },
+      },
+    },
+  };
+  registerSubagentTool(pi as never, {
+    client,
+    env: base,
+    extPath: '/ext.ts',
+    getSessionId: () => 'master-session-id',
+    readinessTimeoutMs: 500,
+    harnessEnv: { PI_HC_HARNESS_PLUGINS: pluginPath },
+  });
+
+  const result = await execute(pi, {
+    action: 'spawn',
+    harness: 'codefree-o',
+    description: 'codefree task',
+    prompt: 'build the thing',
+    model: 'codefree/b',
+  }, { cwd: repo });
+
+  assert.equal(runCalls.length, 1);
+  const run = runCalls[0]!;
+  assert.deepEqual(run.argv, ['codefree-o', '--no-open', '-m', 'codefree/b']);
+  assert.equal(run.labels?.['pihc.harness'], 'codefree-o');
+  assert.equal(run.labels?.['pihc.task'], 'codefree task');
+  assert.equal(run.env?.PI_HC_SUBAGENT, undefined, 'Pi worker env is not injected into external harnesses');
+  assert.equal(run.env?.PI_HC_DELEGATION, undefined);
+  assert.equal(run.env?.PI_HC_CONTEXT_WINDOW, undefined);
+  assert.equal(run.env?.OPENCODE_TEST_MANAGED_CONFIG_DIR, '/tmp/pi-hc-external-managed');
+
+  assert.equal(sendCalls.length, 1);
+  assert.equal(sendCalls[0]!.target, 't2');
+  assert.match(sendCalls[0]!.text, /\[pi-hc\] You are running as the external agent harness "CodeFree-O" \(codefree-o\)/);
+  assert.match(sendCalls[0]!.text, /launched by a Pi parent agent at t0/);
+  assert.match(sendCalls[0]!.text, /hc send t0 "<message>"/);
+  assert.match(sendCalls[0]!.text, /build the thing$/);
+
+  assert.equal(result.details.harness, 'codefree-o');
+  assert.equal(result.details.model, 'codefree/b');
+  assert.equal(result.details.sessionFile, null);
+  assert.equal(result.details.thinking, null);
+  assert.equal(result.details.contextWindow, null);
+  assert.equal(result.details.maxTurns, null);
+  assert.equal(result.details.maxSteps, null);
+  assertStructured(pi.tools.get('hc_agent')!, result);
+  assert.match(result.content[0]!.text, /external harness CodeFree-O \(codefree-o\)/);
+  assert.match(result.content[0]!.text, /harness codefree-o \(second-class\)/);
+  assert.match(result.content[0]!.text, /external MCP: disabled \(2 servers; set EXTERNAL_MCP=on to opt out\)/);
+
+  const history = readHistory(preferredHistoryFile(home.path, repo));
+  assert.equal(history.length, 1);
+  assert.equal(history[0]!.harness, 'codefree-o');
+  assert.equal(history[0]!.model, 'codefree/b');
+  assert.equal(history[0]!.sessionFile, null);
+  assert.deepEqual(history[0]!.launchCommand, ['codefree-o', '--no-open', '-m', 'codefree/b']);
+
+  // Omitted model defaults to the first allowlisted model.
+  const second = await execute(pi, {
+    action: 'spawn', harness: 'codefree-o', description: 'default model', prompt: 'again',
+  }, { cwd: repo });
+  assert.equal(runCalls.length, 2);
+  assert.deepEqual(runCalls[1]!.argv, ['codefree-o', '--no-open', '-m', 'codefree/a']);
+  assert.equal(second.details.model, 'codefree/a');
+});
+
+test('subagent spawn external harness: optional policy, rejected Pi-only options and unsupported model harnesses', async (t) => {
+  const { home, repo, base } = setup(t);
+  const pluginPath = writeHarnessPlugin(home);
+  const runCalls: Array<Parameters<CoreClientLike['run']>[0]> = [];
+  const sendCalls: string[] = [];
+  let sequence = 0;
+  const client = fakeCore({
+    run: async (opts) => {
+      sequence += 1;
+      runCalls.push(opts);
+      return terminalInfo({ id: `t${sequence + 1}`, parent: 't0', state: 'live', status: 'idle', statusApp: 'codefree-o', labels: { ...opts.labels } });
+    },
+    getTerminal: async (id) => terminalInfo({ id, parent: 't0', state: 'live', status: 'idle', statusApp: 'codefree-o', labels: {} }),
+    send: async (_target, text) => { sendCalls.push(text); },
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  registerSubagentTool(pi as never, {
+    client,
+    env: base,
+    extPath: '/ext.ts',
+    getSessionId: () => 'master',
+    readinessTimeoutMs: 500,
+    harnessEnv: { PI_HC_HARNESS_PLUGINS: pluginPath },
+  });
+
+  // No subagent policy at all is valid for an external harness with no model selection.
+  const unconfigured = await execute(pi, {
+    action: 'spawn', harness: 'codefree-o', description: 'default', prompt: 'run default',
+  }, { cwd: repo });
+  assert.deepEqual(runCalls[0]!.argv, ['codefree-o', '--no-open']);
+  assert.equal(runCalls[0]!.env?.OPENCODE_TEST_MANAGED_CONFIG_DIR, '/tmp/pi-hc-external-managed');
+  assert.equal(unconfigured.details.model, null);
+  assert.match(sendCalls[0]!, /run default$/);
+  assert.match(unconfigured.content[0]!.text, /external MCP: disabled/);
+
+  // Explicit model is rejected when no allowlist is configured.
+  await assert.rejects(
+    execute(pi, { action: 'spawn', harness: 'codefree-o', description: 'x', prompt: 'p', model: 'codefree/a' }, { cwd: repo }),
+    /model "codefree\/a" is not allowed by pi-hc\.subagent\.harnesses\.codefree-o policy; configure models under pi-hc\.subagent\.harnesses\.codefree-o\.models/,
+  );
+  assert.equal(runCalls.length, 1, 'rejected model selection never creates a terminal');
+
+  // Configure an allowlist, reject unlisted model, then reject Pi-only options before any spawn.
+  pi.settings['pi-hc'] = {
+    subagent: {
+      harnesses: {
+        'codefree-o': { models: ['codefree/a'] },
+        claude: { models: ['claude/x'] },
+      },
+    },
+  };
+  await assert.rejects(
+    execute(pi, { action: 'spawn', harness: 'codefree-o', description: 'x', prompt: 'p', model: 'codefree/b' }, { cwd: repo }),
+    /model "codefree\/b" is not allowed by pi-hc\.subagent\.harnesses\.codefree-o policy; allowed models: codefree\/a/,
+  );
+  const rejects: Array<[Record<string, unknown>, RegExp]> = [
+    [{ harness: 'codefree-o', thinking: 'high' }, /`thinking` is only supported for the pi harness/],
+    [{ harness: 'codefree-o', contextWindow: 1000 }, /`contextWindow` is only supported for the pi harness/],
+    [{ harness: 'codefree-o', agent: 'reviewer' }, /`agent` profiles are only supported for the pi harness/],
+    [{ harness: 'codefree-o', maxTurns: 2 }, /`maxTurns`\/`maxSteps` are only supported for the pi harness/],
+    [{ harness: 'codefree-o', maxSteps: 2 }, /`maxTurns`\/`maxSteps` are only supported for the pi harness/],
+    [{ harness: 'codefree-o', sessionFile: join(repo, 's.jsonl') }, /`sessionFile` is only supported for the pi harness/],
+    [{ harness: 'missing' }, /unknown harness "missing"/],
+    [{ harness: 'codefree-o', model: '' }, /`model` must be a non-empty string/],
+    [{ harness: '   ' }, /`harness` must be a non-empty string/],
+  ];
+  for (const [params, pattern] of rejects) {
+    await assert.rejects(
+      execute(pi, { action: 'spawn', description: 'bad', prompt: 'p', ...params }, { cwd: repo }),
+      pattern,
+      JSON.stringify(params),
+    );
+  }
+  assert.equal(runCalls.length, 1, 'invalid external options never create a terminal');
+
+  // A non model-capable harness launches its plugin run unchanged, and configured models are rejected.
+  pi.settings['pi-hc'] = { subagent: { harnesses: {} } };
+  const claude = await execute(pi, {
+    action: 'spawn', harness: 'claude', description: 'claude task', prompt: 'work',
+  }, { cwd: repo });
+  assert.deepEqual(runCalls[1]!.argv, ['claude']);
+  assert.equal(claude.details.harness, 'claude');
+  assert.equal(claude.details.model, null);
+
+  pi.settings['pi-hc'] = { subagent: { harnesses: { claude: { models: ['claude/x'] } } } };
+  await assert.rejects(
+    execute(pi, { action: 'spawn', harness: 'claude', description: 'x', prompt: 'p' }, { cwd: repo }),
+    /harnesses\.claude\.models is configured but harness "claude" does not support model selection/,
+  );
+  await assert.rejects(
+    execute(pi, { action: 'spawn', harness: 'claude', description: 'x', prompt: 'p', model: 'claude/x' }, { cwd: repo }),
+    /harness "claude" does not support model selection/,
+  );
+  assert.equal(runCalls.length, 2, 'unsupported model harness errors never create a terminal');
+});
+
+test('subagent external harness: fork, resume and renew are refused explicitly', async (t) => {
+  const { home, repo, base } = setup(t);
+  const pluginPath = writeHarnessPlugin(home);
+  const source = join(repo, 'source.jsonl');
+  writeFileSync(source, '{"type":"session","id":"source"}\n');
+  let runs = 0;
+  const client = fakeCore({
+    run: async () => { runs += 1; return terminalInfo({ id: 't2', parent: 't0', state: 'live', status: 'idle', labels: {} }); },
+    getTerminal: async () => terminalInfo({ id: 't2', parent: 't0', state: 'live', status: 'idle', labels: {} }),
+    send: async () => ({ turn: 1, status: 'submitted', started: true }),
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  const runtime = registerSubagentTool(pi as never, {
+    client,
+    env: base,
+    extPath: '/ext.ts',
+    getSessionId: () => 'master',
+    readinessTimeoutMs: 500,
+    harnessEnv: { PI_HC_HARNESS_PLUGINS: pluginPath },
+  });
+
+  await assert.rejects(
+    execute(pi, { action: 'fork', harness: 'codefree-o', description: 'fork external', prompt: 'p', sessionFile: source }, { cwd: repo }),
+    /`fork` is only supported for the pi harness|`sessionFile` is only supported for the pi harness/,
+  );
+  assert.equal(runs, 0, 'external fork never creates a terminal');
+
+  appendHistory(preferredHistoryFile(home.path, repo), {
+    taskId: 'task-external',
+    kind: 'task',
+    paneId: 'old-pane',
+    tabId: '',
+    workspaceId: '',
+    cwd: repo,
+    description: 'external old task',
+    harness: 'codefree-o',
+    sessionFile: null,
+    launchCommand: ['codefree-o'],
+    status: 'running',
+    createdAt: 1,
+  });
+  await assert.rejects(
+    execute(pi, { action: 'resume', taskId: 'task-external' }, { cwd: repo }),
+    /uses external harness "codefree-o" and cannot be resumed/,
+  );
+  await assert.rejects(
+    runtime.renewChild(terminalInfo({ id: 'old-pane', parent: 't0', state: 'live' }), 'next', {}, { cwd: repo }),
+    /uses external harness "codefree-o" and cannot be renewed/,
+  );
+  assert.equal(runs, 0, 'external resume/renew never creates a terminal');
+
+  // A legacy history row without `harness` still behaves as Pi, as before.
+  appendHistory(preferredHistoryFile(home.path, repo), {
+    taskId: 'task-legacy',
+    kind: 'task',
+    paneId: 'legacy-pane',
+    tabId: '',
+    workspaceId: '',
+    cwd: repo,
+    description: 'legacy task',
+    sessionFile: null,
+    launchCommand: [],
+    status: 'running',
+    createdAt: 1,
+  });
+  await assert.rejects(
+    execute(pi, { action: 'resume', taskId: 'task-legacy' }, { cwd: repo }),
+    /not configured.*pi-hc\.subagent/s,
+  );
+});
+
+test('subagent spawn external harness: prepareLaunch failure blocks spawn before any terminal', async (t) => {
+  const { home, repo, base } = setup(t);
+  const pluginPath = writeHarnessPlugin(home, 'failing-prepare');
+  const runCalls: Array<Parameters<CoreClientLike['run']>[0]> = [];
+  const client = fakeCore({
+    run: async (opts) => {
+      runCalls.push(opts);
+      return terminalInfo({ id: 't2', parent: 't0', state: 'live', status: 'idle', labels: { ...opts.labels } });
+    },
+    watchChildren: () => fakeWatch({ connected: false }),
+  });
+  const pi = fakePi();
+  registerSubagentTool(pi as never, {
+    client,
+    env: base,
+    extPath: '/ext.ts',
+    getSessionId: () => 'master',
+    readinessTimeoutMs: 500,
+    harnessEnv: { PI_HC_HARNESS_PLUGINS: pluginPath },
+  });
+  await assert.rejects(
+    execute(pi, { action: 'spawn', harness: 'codefree-o', description: 'mcp fail', prompt: 'p' }, { cwd: repo }),
+    /prepareLaunch failed for "codefree-o": MCP configuration failed/,
+  );
+  assert.equal(runCalls.length, 0, 'prepareLaunch failure never creates a terminal');
 });

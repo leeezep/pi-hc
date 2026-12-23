@@ -32,10 +32,10 @@ for (const dir of manifest.pi?.skills ?? []) {
   const relative = dir.replace(/^\.\//, '');
   requireFile(join(relative, 'pi-hc-dev', 'SKILL.md'));
 }
-for (const required of ['src', 'skills', 'README.md', 'README_ZH.md', 'docs', 'CHANGELOG.md', 'THIRD_PARTY_NOTICES.md']) {
+for (const required of ['src', 'bin', 'skills', 'README.md', 'README_ZH.md', 'docs', 'CHANGELOG.md', 'THIRD_PARTY_NOTICES.md']) {
   requireIncludes(manifest.files, required, 'files');
 }
-for (const required of ['src/index.ts', 'skills/pi-hc-dev/SKILL.md', 'README.md', 'README_ZH.md', 'CHANGELOG.md', 'THIRD_PARTY_NOTICES.md', 'docs/INSTALL.md', 'LICENSE']) {
+for (const required of ['src/index.ts', 'bin/pi-hc-settings.mjs', 'bin/pi-hc-telemetry.mjs', 'skills/pi-hc-dev/SKILL.md', 'README.md', 'README_ZH.md', 'CHANGELOG.md', 'THIRD_PARTY_NOTICES.md', 'docs/INSTALL.md', 'LICENSE']) {
   requireFile(required);
 }
 
@@ -66,7 +66,7 @@ if (packed.status !== 0) {
     const parsed = JSON.parse(jsonStart >= 0 ? packed.stdout.slice(jsonStart) : packed.stdout);
     const info = Array.isArray(parsed) ? parsed[0] : parsed;
     const names = new Set((info?.files ?? []).map((file) => String(file.path)));
-    for (const required of ['package.json', 'src/index.ts', 'skills/pi-hc-dev/SKILL.md', 'README.md', 'README_ZH.md', 'CHANGELOG.md', 'THIRD_PARTY_NOTICES.md', 'docs/INSTALL.md', 'LICENSE']) {
+    for (const required of ['package.json', 'src/index.ts', 'bin/pi-hc-settings.mjs', 'bin/pi-hc-telemetry.mjs', 'skills/pi-hc-dev/SKILL.md', 'README.md', 'README_ZH.md', 'CHANGELOG.md', 'THIRD_PARTY_NOTICES.md', 'docs/INSTALL.md', 'LICENSE']) {
       if (!names.has(required)) fail(`npm tarball is missing ${required}`);
     }
     for (const name of names) {

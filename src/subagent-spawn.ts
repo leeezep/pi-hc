@@ -6,6 +6,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, type RunOptions, type TerminalInfo } from './core-client.ts';
 import { AGENT_LABEL_KEY, AGENT_LABEL_VALUE, TASK_LABEL_KEY, taskLabel } from './family-core.ts';
+import type { HarnessDefinition } from './harness.ts';
 import { bareSessionId } from './session-utils.ts';
 import { SESSION_ID_LABEL_KEY } from './transcript-core.ts';
 import { swallow } from './swallow.ts';
@@ -181,6 +182,7 @@ export interface SpawnedWorker {
 export interface Spawner {
   spawnWorker(placement: SpawnPlacement, cwd: string, envOver: Record<string, string>, argv: readonly string[]): Promise<SpawnedWorker>;
   waitForSession(paneId: string): Promise<TerminalInfo>;
+  waitForHarnessReady(paneId: string, harness: HarnessDefinition): Promise<TerminalInfo>;
   findExistingPane(sessionFile: string | null): Promise<{ paneId: string; tabId: string; tabName: string } | null>;
 }
 
@@ -237,10 +239,10 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
     };
   }
 
-  /** Wait until the child Pi publishes its session labels; the shared core child watch drives
-   * the wait, falling back to short polling only while its stream is disconnected. The watch is
-   * owned by CoreClient and must stay open for later spawns and the TUI widget. */
-  async function waitForSession(paneId: string): Promise<TerminalInfo> {
+  async function waitUntilReady(
+    paneId: string,
+    isReady: (terminal: TerminalInfo) => boolean,
+  ): Promise<TerminalInfo> {
     const watch = client.watchChildren();
     const startedAt = Date.now();
     for (;;) {
@@ -248,7 +250,7 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
       const terminal = await client.getTerminal(paneId).catch(() => null);
       if (!terminal) throw new Error(`subagent pane ${paneId} exited before it became ready`);
       if (terminal.state !== 'live') throw new Error(`subagent pane ${paneId} exited before it became ready`);
-      if (terminal.labels[SESSION_ID_LABEL_KEY] && (terminal.status === 'idle' || terminal.status === 'done')) return terminal;
+      if (isReady(terminal)) return terminal;
       if (terminal.status === 'blocked') {
         throw new Error(`subagent pane ${paneId} is blocked on a dialog before it became ready; read its screen with hc_agents action read`);
       }
@@ -274,6 +276,37 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
     }
   }
 
+  /** Wait until the child Pi publishes its session labels; the shared core child watch drives
+   * the wait, falling back to short polling only while its stream is disconnected. The watch is
+   * owned by CoreClient and must stay open for later spawns and the TUI widget. */
+  async function waitForSession(paneId: string): Promise<TerminalInfo> {
+    return waitUntilReady(paneId, (terminal) => Boolean(terminal.labels[SESSION_ID_LABEL_KEY])
+      && (terminal.status === 'idle' || terminal.status === 'done'));
+  }
+
+  /** External harness readiness comes from the harness plugin definition: either wait for
+   * an OSC 7501 idle/done report (optionally from a specific app id), or treat a live terminal
+   * as ready when the plugin declares no status contract. */
+  async function waitForHarnessReady(paneId: string, harness: HarnessDefinition): Promise<TerminalInfo> {
+    if (harness.kind === 'pi') return waitForSession(paneId);
+    if (harness.ready.type === 'osc-idle') {
+      return waitUntilReady(paneId, (terminal) => {
+        if (terminal.status !== 'idle' && terminal.status !== 'done') return false;
+        return !harness.ready.app || terminal.statusApp === harness.ready.app;
+      });
+    }
+    const terminal = await client.getTerminal(paneId).catch(() => null);
+    if (!terminal) throw new Error(`subagent pane ${paneId} exited before it became ready`);
+    if (terminal.state !== 'live') throw new Error(`subagent pane ${paneId} exited before it became ready`);
+    if (terminal.status === 'blocked') {
+      throw new Error(`subagent pane ${paneId} is blocked on a dialog before it became ready; read its screen with hc_agents action read`);
+    }
+    if (terminal.status === 'error') {
+      throw new Error(`subagent pane ${paneId} reported an error before it became ready; read its screen with hc_agents action read`);
+    }
+    return terminal;
+  }
+
   async function findExistingPane(sessionFile: string | null): Promise<{ paneId: string; tabId: string; tabName: string } | null> {
     if (!sessionFile) return null;
     try {
@@ -288,5 +321,5 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
     }
   }
 
-  return { spawnWorker, waitForSession, findExistingPane };
+  return { spawnWorker, waitForSession, waitForHarnessReady, findExistingPane };
 }

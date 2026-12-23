@@ -14,6 +14,7 @@ export const ACTIVITY_LABEL_KEY = 'pihc.activity';
 /** Set to `1` while a tool call is executing; parent-side stall detection uses a longer threshold. */
 export const TOOL_ACTIVE_LABEL_KEY = 'pihc.tool-active';
 export const CONTEXT_WINDOW_LABEL_KEY = 'pihc.context-window';
+export const HARNESS_LABEL_KEY = 'pihc.harness';
 
 /** Labels every pi-hc Pi publishes at session start; only root sessions opt into the peer list. */
 export function agentLabels(isRoot: boolean): Record<string, string> {

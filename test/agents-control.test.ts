@@ -50,6 +50,15 @@ test('hc_agents ls lists every core terminal with labels and honors include_fini
   assert.match(description, /Sibling workers can coordinate/i);
   assert.match(description, /siblings cannot read each other/i);
   assert.ok(tool.promptGuidelines?.some((line) => /Sibling workers can coordinate/i.test(line) && /hc_agents action read cannot read a sibling/i.test(line)));
+  const schema = tool.parameters as { properties: Record<string, { description?: string; default?: unknown; minItems?: number }> };
+  assert.match(schema.properties.action!.description ?? '', /default list/);
+  assert.match(schema.properties.action!.description ?? '', /send -> target \+ message/);
+  assert.match(schema.properties.source!.description ?? '', /default auto/);
+  assert.equal(schema.properties.limit!.default, 10);
+  assert.match(schema.properties.limit!.description ?? '', /1-50, default 10/);
+  assert.match(schema.properties.stop_action!.description ?? '', /interrupt \(default\) or kill/);
+  assert.equal(schema.properties.include_finished!.default, false);
+  assert.equal(schema.properties.targets!.minItems, 1);
   const execute = tool.execute!;
   const all = await execute('tc', { action: 'ls', include_finished: true }, undefined, undefined, {}) as {
     details: { terminals: Array<{ address: string; labels: Record<string, string> }> };

@@ -61,6 +61,8 @@ export interface HistoryEntry {
   description: string;
   /** Child-agent session file, preferred when resuming. */
   sessionFile: string | null;
+  /** Agent harness id (pi first-class; external harnesses from configured harness plugins). */
+  harness?: string;
   /** Launch command snapshot, used to rebuild an empty continuation when sessionFile is missing. */
   launchCommand: string[];
   /** Profile/scope launch identity, restored when a revived worker is relaunched. */

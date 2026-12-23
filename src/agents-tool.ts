@@ -34,6 +34,7 @@ import { depthPolicy, type DepthPolicy } from './agent-policy.ts';
 import { configuredMaxActiveSubagents, observeCapacity } from './agent-capacity.ts';
 import { HC_AGENTS_OUTPUT_SCHEMA } from './output-schemas.ts';
 import { swallow } from './swallow.ts';
+import { instrumentToolDefinition, type TelemetryContext } from './telemetry-store.ts';
 
 type ToolParams = Record<string, unknown> | undefined;
 type AgentsResultData = Record<string, unknown>;
@@ -73,6 +74,7 @@ export interface AgentsToolDeps {
     limits: { maxTurns?: unknown; maxSteps?: unknown },
     toolCtx?: unknown,
   ) => Promise<{ content: Array<{ type: 'text'; text: string }>; details: Record<string, unknown> }>;
+  telemetry?: TelemetryContext;
 }
 
 function jsonResult(action: string, data: AgentsResultData) {
@@ -299,7 +301,7 @@ export function registerAgentsTool(pi: Pick<ExtensionAPI, 'registerTool'> & { ge
     if (policy().readOnly) throw new Error(`depth ${policy().depth} is read-only (maxDepth ${policy().maxDepth}); renew/stop/rm are disabled.`);
   };
 
-  (pi as unknown as { registerTool(def: Record<string, unknown> & { name: string }): void }).registerTool({
+  (pi as unknown as { registerTool(def: Record<string, unknown> & { name: string }): void }).registerTool(instrumentToolDefinition({
     name: 'hc_agents',
     label: 'HC Agents',
     description: AGENTS_DESCRIPTION,
@@ -311,21 +313,27 @@ export function registerAgentsTool(pi: Pick<ExtensionAPI, 'registerTool'> & { ge
         Type.Literal('list'), Type.Literal('ls'), Type.Literal('send'), Type.Literal('inbox'),
         Type.Literal('ack'), Type.Literal('read'), Type.Literal('wait'), Type.Literal('stats'),
         Type.Literal('renew'), Type.Literal('stop'), Type.Literal('rm'),
-      ])),
-      include_finished: Type.Optional(Type.Boolean({ description: '[list/ls] Include finished terminals' })),
-      include_acknowledged: Type.Optional(Type.Boolean({ description: '[inbox] Include acknowledged records' })),
-      target: Type.Optional(Type.String({ description: '[send/read/wait/stats/renew/stop/rm] Allowed agent address' })),
-      targets: Type.Optional(Type.Array(Type.String(), { description: '[wait] Wait for any of these direct children' })),
+      ], {
+        description: 'Action to perform (default list). Required parameters by action: send -> target + message; ack -> message_id; read -> target (+ optional source/limit); wait -> optional target(s)/targets/children/timeout; stats -> optional target; renew -> target + task (+ optional maxTurns/maxSteps); stop -> target (+ optional stop_action); rm -> target. list/ls accept include_finished; inbox accepts include_acknowledged.',
+      })),
+      include_finished: Type.Optional(Type.Boolean({ default: false, description: '[list/ls] Include finished terminals (default false)' })),
+      include_acknowledged: Type.Optional(Type.Boolean({ default: false, description: '[inbox] Include acknowledged records (default false)' })),
+      target: Type.Optional(Type.String({ description: '[send/read/wait/stats/renew/stop/rm] Allowed agent address (required for send/read/renew/stop/rm; optional for stats/read targets)' })),
+      targets: Type.Optional(Type.Array(Type.String({ description: 'A direct child address to wait for' }), { minItems: 1, description: '[wait] Wait for any of these direct children' })),
       message: Type.Optional(Type.String({ description: '[send] Raw message text; hc adds <hc from>' })),
       message_id: Type.Optional(Type.String({ description: '[ack] Inbox message id returned by send/inbox' })),
       task: Type.Optional(Type.String({ description: '[renew] Next task sent after pi --session resumes' })),
-      source: Type.Optional(Type.Union([Type.Literal('auto'), Type.Literal('transcript'), Type.Literal('screen')])),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+      source: Type.Optional(Type.Union([Type.Literal('auto'), Type.Literal('transcript'), Type.Literal('screen')], {
+        description: '[read] Transcript/screen source: auto tries the child transcript then terminal screen; default auto',
+      })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, default: 10, description: '[read] Number of transcript messages to return (1-50, default 10)' })),
       timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: 86_400, description: '[wait] Native core timeout in seconds (default 180)' })),
-      children: Type.Optional(Type.Union([Type.Literal('any'), Type.Literal('all')], { description: '[wait] Native hc wait --children semantics' })),
+      children: Type.Optional(Type.Union([Type.Literal('any'), Type.Literal('all')], { description: '[wait] Native hc wait --children semantics: any (default) or all' })),
       maxTurns: Type.Optional(Type.Integer({ minimum: 1, description: '[renew] Override persisted non-terminating turn notice limit' })),
       maxSteps: Type.Optional(Type.Integer({ minimum: 1, description: '[renew] Override persisted non-terminating step notice limit' })),
-      stop_action: Type.Optional(Type.Union([Type.Literal('interrupt'), Type.Literal('kill')])),
+      stop_action: Type.Optional(Type.Union([Type.Literal('interrupt'), Type.Literal('kill')], {
+        description: '[stop] How to stop the child: interrupt (default) or kill',
+      })),
     }),
     async execute(_toolCallId: string, rawParams: ToolParams, signal?: AbortSignal, _onUpdate?: unknown, toolCtx?: unknown) {
       const action = typeof rawParams?.action === 'string' && rawParams.action.trim() ? rawParams.action.trim() : 'list';
@@ -498,5 +506,5 @@ export function registerAgentsTool(pi: Pick<ExtensionAPI, 'registerTool'> & { ge
         return toolError(`Error: hc_agents ${action} failed: ${(error as Error).message}`);
       }
     },
-  });
+  }, deps.telemetry));
 }

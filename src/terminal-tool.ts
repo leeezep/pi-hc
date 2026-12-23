@@ -56,6 +56,7 @@ import {
 } from './terminal-core.ts';
 import { swallow } from './swallow.ts';
 import { piHcOption } from './options.ts';
+import { instrumentToolDefinition, type TelemetryContext } from './telemetry-store.ts';
 
 type ToolParams = Record<string, unknown> | undefined;
 
@@ -111,6 +112,7 @@ export interface TerminalDeps {
   client: CoreClientLike;
   /** This process's own terminal address; null outside a herdr-core terminal. */
   env: CoreEnv | null;
+  telemetry?: TelemetryContext;
 }
 
 export function registerTerminalTool(pi: TerminalPi, deps: TerminalDeps): void {
@@ -276,7 +278,7 @@ export function registerTerminalTool(pi: TerminalPi, deps: TerminalDeps): void {
     list: executeTerminalList,
   };
 
-  scoped.registerTool({
+  scoped.registerTool(instrumentToolDefinition({
     name: 'hc_terminal',
     label: 'HC Terminal',
     description: [
@@ -319,7 +321,7 @@ export function registerTerminalTool(pi: TerminalPi, deps: TerminalDeps): void {
       const details = { action, ...result.details };
       return { content: result.content, details, structuredContent: details };
     },
-  });
+  }, deps.telemetry));
 
   /** Best-effort history-expansion init right after a shell starts (zsh needs `setopt NO_BANG_HIST`,
    *  bash `set +H`); core's send waits for the screen to settle, so no prompt probe is needed. Returns

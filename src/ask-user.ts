@@ -38,26 +38,38 @@ const RESERVED_LOWER: Record<string, true> = {
 };
 
 const OptionSchema = Type.Object({
-  label: Type.String({ description: 'Short label (1-5 words)' }),
-  description: Type.Optional(Type.String({ description: 'Tradeoff of this choice' })),
+  label: Type.String({ minLength: 1, maxLength: MAX_LABEL_CHARS, description: 'Short label (1-5 words, max 60 characters)' }),
+  description: Type.Optional(Type.String({ description: 'Tradeoff of this choice (shown next to the label)' })),
 });
 
 export const ASK_PARAMETERS = Type.Object({
-  question: Type.Optional(Type.String({ description: 'Flat form: the question. Required unless questions is set.' })),
-  options: Type.Optional(Type.Array(OptionSchema, { description: 'Flat form: 2-5 choices' })),
+  question: Type.Optional(Type.String({ minLength: 1, description: 'Flat form: the question. Required unless questions is set.' })),
+  options: Type.Optional(Type.Array(OptionSchema, {
+    minItems: MIN_OPTIONS,
+    maxItems: MAX_OPTIONS,
+    description: 'Flat form: 2-5 choices (required when using the flat form; omit when using questions)',
+  })),
   multi: Type.Optional(Type.Boolean({ description: 'Allow several selections (default false)' })),
   allowOther: Type.Optional(Type.Boolean({ description: 'false = authored choices only, no free-text row (default true)' })),
-  recommended: Type.Optional(Type.Number({ description: '0-based default option; the UI adds "(Recommended)", never write it in the label' })),
+  recommended: Type.Optional(Type.Integer({
+    minimum: 0,
+    maximum: MAX_OPTIONS - 1,
+    description: '0-based default option index (0-4); the UI adds "(Recommended)", never write it in the label',
+  })),
   questions: Type.Optional(Type.Array(
     Type.Object({
       id: Type.Optional(Type.String({ description: 'Stable id for mapping answers' })),
-      question: Type.String(),
-      options: Type.Array(OptionSchema, { description: '2-5 choices' }),
-      multi: Type.Optional(Type.Boolean()),
-      allowOther: Type.Optional(Type.Boolean()),
-      recommended: Type.Optional(Type.Number()),
+      question: Type.String({ minLength: 1, description: 'Question text; required for each entry' }),
+      options: Type.Array(OptionSchema, { minItems: MIN_OPTIONS, maxItems: MAX_OPTIONS, description: '2-5 choices for this question' }),
+      multi: Type.Optional(Type.Boolean({ description: 'Allow several selections for this question (default false)' })),
+      allowOther: Type.Optional(Type.Boolean({ description: 'false = authored choices only, no free-text row (default true)' })),
+      recommended: Type.Optional(Type.Integer({
+        minimum: 0,
+        maximum: MAX_OPTIONS - 1,
+        description: '0-based default option index (0-4) for this question',
+      })),
     }),
-    { description: 'Batched form: 1-4 questions; wins over top-level question/options' },
+    { minItems: 1, maxItems: MAX_QUESTIONS, description: 'Batched form: 1-4 questions; wins over top-level question/options' },
   )),
 });
 
