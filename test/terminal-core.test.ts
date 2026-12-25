@@ -374,7 +374,7 @@ test('hc_terminal：工具挂载（snippet/guidelines、open/list/GC、core titl
   assert.equal(launched.cwd, 'F:/w');
   assert.equal(launched.argv, undefined, 'no argv = the machine shell');
   assert.equal(launched.noNotify, true, 'D45: core must not paste notes into the pi terminal');
-  assert.deepEqual(launched.labels, { 'herdr.space': 'sp0', 'herdr.tab': 'tb0' }, 'the child lands in this terminal\'s app tab');
+  assert.equal(launched.labels, undefined, 'the shell stays out of Herdr tabs/panes (no placement labels)');
   assert.ok(launched.env, 'the caller environment is passed explicitly');
   assert.ok(pi.entries.some(([type]) => type === TERMINALS_CUSTOM_TYPE), 'the registry was appended');
 

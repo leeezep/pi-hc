@@ -1,6 +1,7 @@
 /**
- * Lightweight subagent launch helpers: argv construction, tab placement, core terminal creation,
- * waiting for the child Pi session to become ready, and finding an existing pane for resume.
+ * Lightweight subagent launch helpers: argv construction, optional worktree placement, core
+ * terminal creation, waiting for the child Pi session to become ready, and finding an existing
+ * pane for resume. Normal subagents carry no app placement labels (Herdr sidebar row only).
  * No git/worktree or pipe machinery: prompts and reports use hc terminal.send.
  */
 import { setTimeout as delay } from 'node:timers/promises';
@@ -53,39 +54,6 @@ export function buildLaunchLine(parts: readonly string[], platform: NodeJS.Platf
     ? `'${String(s).replace(/'/g, "''")}'`
     : `'${String(s).replace(/'/g, `'\\''`)}'`));
   return (win ? '& ' : '') + quoted.join(' ');
-}
-
-export const MAIN_TAB_NAME = 'main';
-const TAB_NAME_MAX = 20;
-
-function tabNameForTask(description: string): string {
-  const cleaned = String(description ?? '').replace(/\s+/g, ' ').trim();
-  return cleaned.slice(0, TAB_NAME_MAX).trim() || 'task';
-}
-
-function tabIdFor(name: string): string {
-  const slug = String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
-  if (slug) return `tbpihc-${slug}`;
-  let hash = 0x811c9dc5;
-  for (const ch of String(name)) {
-    hash ^= ch.codePointAt(0)!;
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return `tbpihc-${hash.toString(16).padStart(8, '0')}`;
-}
-
-export interface TabPlacementPlan {
-  tabName: string;
-  tabId: string | null;
-}
-
-/** Explicit `tab` joins or creates that app tab; no tab = sub-agent row under the parent. */
-export function planTabPlacement(opts: { desiredTab?: string | null }): TabPlacementPlan {
-  const desired = opts.desiredTab != null ? String(opts.desiredTab).replace(/\s+/g, ' ').trim() : '';
-  if (!desired) return { tabName: '', tabId: null };
-  const tabName = tabNameForTask(desired);
-  if (tabName.toLowerCase() === MAIN_TAB_NAME) return { tabName: MAIN_TAB_NAME, tabId: null };
-  return { tabName, tabId: tabIdFor(tabName) };
 }
 
 const TERMINAL_NAME_MAX = 32;
@@ -166,10 +134,10 @@ export interface SpawnerDeps {
 }
 
 export interface SpawnPlacement {
-  desiredTab?: string | null;
   description?: string;
   labels?: Record<string, string>;
-  /** Explicit Herdr workspace/tab (worktree agent): overrides the parent's placement labels. */
+  /** Explicit Herdr workspace/tab (worktree agent only). Normal subagents carry no placement
+   * labels, so the Herdr app lists them as sidebar sub-agent rows without a pane or split. */
   herdr?: { space: string; tab: string };
 }
 
@@ -199,15 +167,9 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
     envOver: Record<string, string>,
     argv: readonly string[],
   ): Promise<SpawnedWorker> {
-    const plan = placement.herdr
-      ? { tabName: '', tabId: null }
-      : planTabPlacement({ desiredTab: placement.desiredTab });
-    const basePlacementLabels = placement.herdr
+    const placementLabels: Record<string, string> = placement.herdr
       ? { 'herdr.space': placement.herdr.space, 'herdr.tab': placement.herdr.tab }
-      : plan.tabName ? await client.placementLabels() : {};
-    const placementLabels = plan.tabId
-      ? { ...basePlacementLabels, 'herdr.tab': plan.tabId }
-      : basePlacementLabels;
+      : {};
     const params: Omit<RunOptions, 'name'> = {
       argv: [...argv],
       cwd,
@@ -233,9 +195,9 @@ export function createSpawner(deps: SpawnerDeps): Spawner {
     }
     if (!terminal) throw new Error('could not allocate a terminal name');
     return {
-      tabId: plan.tabId ?? placementLabels['herdr.tab'] ?? '',
+      tabId: placementLabels['herdr.tab'] ?? '',
       paneId: terminal.id,
-      tabName: plan.tabName,
+      tabName: '',
     };
   }
 

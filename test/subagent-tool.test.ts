@@ -236,7 +236,8 @@ test('subagent spawn: thinking is required; model :level suffix must match; rest
     const property = properties[key] as { description?: string } | undefined;
     assert.ok(property?.description, `${key} input schema documents the worktree option`);
   }
-  assert.match((properties.worktree as { description: string }).description, /Cannot be combined with cwd or tab/);
+  assert.match((properties.worktree as { description: string }).description, /Cannot be combined with cwd/);
+  assert.equal(properties.tab, undefined, 'subagents stay sidebar-only; no app tab placement parameter');
   assert.match((properties.worktree as { description: string }).description, /not accepted by resume/);
   assert.match((properties.worktree_path as { description: string }).description, /exactly one/);
   assert.match((properties.model as { description: string }).description, /pi-hc\.subagent\.harnesses\.pi\.models/);
@@ -650,7 +651,7 @@ test('subagent resume: restores profile args, resumes session, and refuses the m
     paneId: 'old-pane',
     slug: 'review-pr',
     tabId: '',
-    tabName: '',
+    tabName: 'main',
     workspaceId: '',
     cwd: repo,
     description: 'review pr',
@@ -687,6 +688,8 @@ test('subagent resume: restores profile args, resumes session, and refuses the m
   assert.deepEqual(JSON.parse(argv[argv.indexOf(`--${AGENT_PROFILE_FLAG}`) + 1]!), plan.launch);
   assert.equal(argv.includes('--no-context-files'), true);
   assert.equal(argv[argv.indexOf('--tools') + 1], 'read,grep,hc_agents,hc_agent');
+  assert.equal(runCalls[0]!.labels?.['herdr.space'], undefined, 'legacy tabName=main does not rejoin the app space as a pane');
+  assert.equal(runCalls[0]!.labels?.['herdr.tab'], undefined, 'legacy tabName=main does not split the parent tab');
   const rows = readHistory(historyFile);
   assert.equal(rows.at(-1)!.paneId, 't7');
   assert.equal(rows.at(-1)!.revivedFrom, 'old-pane');
@@ -1079,10 +1082,6 @@ test('subagent spawn worktree validates conflicts before git and rolls back fail
   await assert.rejects(
     execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium', worktree: 'create', cwd: '/other' }, ctx),
     /`cwd` cannot be combined with `worktree`/,
-  );
-  await assert.rejects(
-    execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium', worktree: 'create', tab: 'main' }, ctx),
-    /`tab` cannot be combined with `worktree`/,
   );
   await assert.rejects(
     execute(pi, { action: 'spawn', description: 'x', prompt: 'p', thinking: 'medium', worktree: 'delete' }, ctx),

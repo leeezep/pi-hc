@@ -286,11 +286,11 @@ export function registerTerminalTool(pi: TerminalPi, deps: TerminalDeps): void {
       'Actions: open, send (type a command), wait (block until output matches), read, signal (ctrl+c/ctrl+d/ctrl+z/esc/enter), close, list.',
       'A command that finishes: send with wait: true — it returns the exit code and the output, no sentinel needed. Output that appears without the command ending (a server\'s "listening on"): wait with pattern. A job logging to a file: wait with file instead of sleeping in bash.',
     ].join(' '),
-    promptSnippet: 'hc_terminal (Herdr): a persistent shell in its own Herdr pane — use for dev servers, REPLs, bounded commands with send wait:true, or multi-step shell work that must keep state between calls.',
+    promptSnippet: 'hc_terminal (Herdr): a persistent background shell in its own herdr-core terminal — use for dev servers, REPLs, bounded commands with send wait:true, or multi-step shell work that must keep state between calls.',
     promptGuidelines: [
       'Prefer bash for one-shot commands. Use hc_terminal only when state must persist (server, REPL, watch loop, interactive prompt) or output appears later; open once and reuse the terminal_id.',
       'hc_terminal send with wait: true returns when the command ends; for a job logging to a file use wait with file instead of sleeping in bash; wait returns the recent tail on timeout — decide from it instead of re-polling.',
-      'Close the terminal when the work is done — it occupies a pane and is never auto-reclaimed.',
+      'Close the terminal when the work is done — it keeps running in the background and is never auto-reclaimed.',
     ],
     outputSchema: HC_TERMINAL_OUTPUT_SCHEMA,
     parameters: Type.Object({
@@ -354,13 +354,11 @@ export function registerTerminalTool(pi: TerminalPi, deps: TerminalDeps): void {
     if (!r.ok) return fail(r.error);
     let info: TerminalInfo;
     try {
-      // Keep the child in this terminal's app tab: the app adopts a terminal carrying the same
-      // herdr.space/herdr.tab labels as a pane and never steals focus from the pi master.
-      const labels = await client.placementLabels();
+      // No herdr placement labels: the shell stays out of the app's tabs/panes (background only)
+      // so opening one never creates a split beside the pi master.
       info = await client.run({
         cwd,
         env: childEnvironment(process.env, {}),
-        labels,
         noNotify: true,
       });
     } catch (e) {

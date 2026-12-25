@@ -2,6 +2,12 @@
 
 pi shows the entries newer than your last seen version under "Extension Updates" after `pi update`.
 
+## [Unreleased]
+
+### Changed
+
+- `hc_agent` subagents and `hc_terminal` shells no longer carry `herdr.space`/`herdr.tab` placement labels, so the Herdr app lists them only as sidebar sub-agent rows or background terminals instead of opening panes or splitting beside the master window. The `hc_agent` `tab` parameter and `tab: "main"` tab-join behavior were removed, and legacy history rows with a `tabName` no longer rejoin an app tab on `resume`; worktree workers keep their own Herdr workspace/tab placement.
+
 ## [0.8.0] - 2026-12-23
 
 ### Breaking changes

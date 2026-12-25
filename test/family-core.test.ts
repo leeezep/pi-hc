@@ -87,12 +87,16 @@ test('loadFamily: queries the agent label on this core and passes --all only wit
   assert.deepEqual(calls[1], { labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE }, all: true });
 });
 
-test('spawnWorker labels the child as a pi-hc agent without changing placement labels', async () => {
+test('spawnWorker labels the child as a pi-hc agent without any app placement labels', async () => {
   const runLabels: Array<Record<string, string> | undefined> = [];
   const runNames: Array<string | undefined> = [];
   const runNoNotify: Array<boolean | undefined> = [];
+  let placementCalls = 0;
   const client = fakeCore({
-    placementLabels: async () => ({ 'herdr.space': 'sp0', 'herdr.tab': 'tb0' }),
+    placementLabels: async () => {
+      placementCalls += 1;
+      return { 'herdr.space': 'sp0', 'herdr.tab': 'tb0' };
+    },
     run: async (opts) => {
       runLabels.push(opts.labels);
       runNames.push(opts.name);
@@ -105,19 +109,19 @@ test('spawnWorker labels the child as a pi-hc agent without changing placement l
     env: { socketPath: '/tmp/hc-test.sock', terminalId: 't0' },
   });
 
-  await spawner.spawnWorker({ desiredTab: null, description: 'Fix  Bug' }, '/w', {}, ['pi']);
+  const spawned = await spawner.spawnWorker({ description: 'Fix  Bug' }, '/w', {}, ['pi']);
   assert.deepEqual(runLabels[0], {
     [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
     'pihc.task': 'Fix Bug',
   });
   assert.equal(runNames[0], 'fix-bug');
   assert.equal(runNoNotify[0], undefined, 'hc child notes stay enabled for the parent PTY');
-  await spawner.spawnWorker({ desiredTab: 'main' }, '/w', {}, ['pi']);
-  assert.deepEqual(runLabels[1], {
-    'herdr.space': 'sp0',
-    'herdr.tab': 'tb0',
-    [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE,
-  });
+  assert.equal(spawned.tabId, '', 'normal subagents get no Herdr tab placement');
+  assert.equal(spawned.tabName, '');
+  await spawner.spawnWorker({ description: 'Another task' }, '/w', {}, ['pi']);
+  assert.equal(runLabels[1]?.['herdr.space'], undefined, 'children never join the parent space as panes');
+  assert.equal(runLabels[1]?.['herdr.tab'], undefined, 'children never join the parent tab as panes');
+  assert.equal(placementCalls, 0, 'spawn never reads the parent placement labels');
   assert.ok(runNames[1] && runNames[1].length <= 32);
 });
 
