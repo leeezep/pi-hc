@@ -2,6 +2,23 @@
 
 pi shows the entries newer than your last seen version under "Extension Updates" after `pi update`.
 
+## [0.10.0] - 2026-12-26
+
+### Fixed
+
+- Accept native Windows and POSIX paths when checking the bundled settings command in the prompt.
+
+### Added
+
+- Show effective model and thinking policies in the prompt. Guide workers to reuse related sessions, assign ownership and report verification once.
+- Show direct-child lifecycle and Pi launch metadata in both list tools. Add optional `only_if_done` guards for cleanup.
+- Coalesce duplicate `hc_agents send` calls for 30 seconds with original receipts and an explicit `force` override.
+
+### Changed
+
+- The settings CLI rejects expansion or removal of existing Pi thinking levels, including expansion through a new project override. Use `/pi-hc-settings` for these changes.
+- Pi launched inside a newly opened `hc_terminal` shell skips pi-hc registration to prevent accidental independent delegation trees.
+
 ## [0.9.0] - 2026-12-25
 
 ### Changed
