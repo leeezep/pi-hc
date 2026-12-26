@@ -127,4 +127,5 @@ test('session id is never substituted for a JSONL session file', withCleanup(asy
   const ctx = { sessionManager: { getSessionId: () => 'abc' } };
   assert.equal(resolveSessionFile(ctx), null);
   assert.equal(resolveSessionId(ctx, null), 'abc');
+  assert.equal(resolveSessionId(ctx, '/tmp/renamed.jsonl'), 'abc');
 }));

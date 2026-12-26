@@ -349,8 +349,33 @@ const spawnCommonProps = () => ({
   worktree: Type.Optional(worktreeInfo()),
 });
 
-/** `hc_agent` output; `action` distinguishes spawn/resume/fork/list/help. */
+const taskSummary = {
+  taskId: Type.String(), description: Type.String(), harness: Type.String(),
+  lastPaneId: Type.String(), createdAt: Type.Number(),
+};
+const historyPage = {
+  action: Type.Literal('history'), total: Type.Integer(), nextOffset: nullableInteger(),
+};
+
+/** Read-only history exposes only the requested projection. */
 export const HC_AGENT_OUTPUT_SCHEMA = Type.Union([
+  Type.Object({ ...historyPage, view: Type.Literal('tasks'), tasks: Type.Array(Type.Object(taskSummary)) }),
+  Type.Object({ ...historyPage, view: Type.Literal('reports'), reports: Type.Array(Type.Object({
+    id: Type.String(), taskId: nullableString(), source: Type.String(), receivedAt: Type.Number(),
+    committed: Type.Boolean(), text: Type.String(),
+  })) }),
+  Type.Object({
+    action: Type.Literal('history'),
+    view: Type.Literal('task'),
+    task: Type.Object({
+      ...taskSummary, cwd: Type.String(), model: nullableString(), thinking: nullableString(),
+      sessionId: nullableString(), sessionFile: nullableString(),
+      method: Type.Union([Type.Literal('pi-session'), Type.Literal('session-missing'),
+        Type.Literal('plugin'), Type.Literal('unavailable')]),
+      resume: Type.Optional(Type.Object({ action: Type.Literal('resume'), taskId: Type.String() })),
+      resumeArgv: Type.Optional(Type.Array(Type.String())),
+    }),
+  }),
   Type.Object({
     action: Type.Literal('spawn'),
     ...spawnCommonProps(),

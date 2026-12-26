@@ -77,7 +77,7 @@ function normalizedAction(tool: string, params: Record<string, unknown>): string
     return 'freeform';
   }
   const allowed: Record<string, readonly string[]> = {
-    hc_agent: ['spawn', 'resume', 'fork', 'list', 'help'],
+    hc_agent: ['spawn', 'resume', 'fork', 'list', 'history', 'help'],
     hc_agents: ['list', 'ls', 'send', 'inbox', 'ack', 'read', 'wait', 'stats', 'renew', 'stop', 'rm'],
     hc_terminal: ['open', 'send', 'wait', 'read', 'signal', 'close', 'list'],
   };

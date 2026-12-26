@@ -9,7 +9,7 @@ export const AGENT_LABEL_KEY = 'pihc.agent';
 export const AGENT_LABEL_VALUE = '1';
 export const PEER_LABEL_KEY = 'pihc.peer';
 export const PEER_LABEL_VALUE = '1';
-const TASK_ID_LABEL_KEY = 'pihc.task-id';
+export const TASK_ID_LABEL_KEY = 'pihc.task-id';
 const MODEL_LABEL_KEY = 'pihc.launch-model';
 const THINKING_LABEL_KEY = 'pihc.launch-thinking';
 

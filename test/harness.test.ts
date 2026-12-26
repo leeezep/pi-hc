@@ -306,6 +306,11 @@ test('harness: prepareHarnessLaunch validates plugin output and isolates failure
   assert.equal(badNotes.ok, false);
   if (!badNotes.ok) assert.match(badNotes.error, /notes must be an array of strings/);
 
+  const badRecovery = await prepareHarnessLaunch(makeHarness(() => ({
+    recovery: { sessionId: 'session-1', resumeArgv: ['worker', 42] },
+  })), { env: {} });
+  assert.equal(badRecovery.ok, false);
+  if (!badRecovery.ok) assert.match(badRecovery.error, /resumeArgv/);
   const voidResult = await prepareHarnessLaunch(makeHarness(() => undefined), { env: {} });
   assert.deepEqual(voidResult, { ok: true, env: {}, args: [], notes: [] });
 });

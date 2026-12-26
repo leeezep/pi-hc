@@ -29,6 +29,7 @@ import {
   contextWindowFromEnv,
   registerContextWindowOverride,
 } from './context-window.ts';
+import { registerChildReports } from './child-reports.ts';
 import { createCoreClient } from './core-client.ts';
 import {
   DELEGATION_CUSTOM_TYPE,
@@ -68,13 +69,12 @@ export function resolveSessionFile(ctx: unknown): string | null {
 }
 
 export function resolveSessionId(ctx: unknown, sessionFile: string | null): string {
-  if (sessionFile) return bareSessionId(sessionFile);
   try {
     const sm = (ctx as { sessionManager?: { getSessionId?: () => string } } | undefined)?.sessionManager;
     const id = sm?.getSessionId?.();
     if (id) return bareSessionId(id);
   } catch (error) { swallow('index.resolveSessionId', error); }
-  return bareSessionId(process.env.PI_SESSION_FILE ?? process.env.PI_SESSION_ID ?? '');
+  return bareSessionId(sessionFile ?? process.env.PI_SESSION_FILE ?? process.env.PI_SESSION_ID ?? '');
 }
 
 export default async function (pi: ExtensionAPI): Promise<void> {
@@ -112,6 +112,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
         client,
         getParentSessionFile: () => sessionFile,
       });
+      registerChildReports(pi, { client, env });
       registerParentNotices(pi, {
         client,
         env,

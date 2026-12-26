@@ -30,7 +30,7 @@ pi -e /path/to/pi-hc/src/index.ts
 1. 启动 herdr-core，打开一个终端（`hc run --bg pi` 或 Herdr app 新建终端），在终端里运行 `pi`。扩展检测到 `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET` 后开始工作；未检测到时会给出 warning，且不注册 `hc_agent`、`hc_agents`、`hc_terminal` 工具和 widget（仅保留不依赖 herdr 的 `ask_user_question`）。
 2. 可用工具：
    - `hc_agents`：`list` / `ls` / `send` / `inbox` / `ack` / `read` / `wait` / `stats` / `renew` / `stop` / `rm`。消息通过 hc `terminal.send` 进入目标 PTY（带 `<hc from="...">`）；兄弟 worker 可用 `list` + `send` 互相协作，`read` 不能读取兄弟 transcript（只支持直系子代理或 peer）；`read` 通过 core `file.read` 分块读取 transcript，失败回退屏幕。
-   - `hc_agent`（配合 Herdr）：`spawn` / `resume` / `fork` / `list` / `help`，通过 `harness` 选择 agent harness。省略或 `"pi"` 是 Pi 一等公民 worker：在 herdr-core 子终端启动隔离 Pi 会话（Herdr app 仅将其列为当前 agent 下侧边栏中的 sub-agent，不占用 pane、不 split），用 hc `terminal.send` 发送初始任务，worker 用 `hc_agents action send` 汇报；`spawn`/`fork` 的 `thinking` 必填且在顶层显式指定（`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`），简单侦察/查找/机械工作用 `low`，一般派发用 `medium`/`high`，只有很强任务需要架构设计规划/研究学习才用 `xhigh`/`max`（DeepSeek V4.1 只建议 `high`）；Pi 策略（`pi-hc.subagent.harnesses.pi`）决定允许的模型、thinking 和 contextWindow，未配置或非法时 `spawn`/`fork`/`resume` 在创建终端前失败并提示模型先让用户配置；显式 `model`/profile/`thinking` 必须在允许列表内，省略 `model` 时用允许的父模型或第一个配置模型，`contextWindow` 超上限报错；模型、thinking、contextWindow 写入历史并在 `resume` 恢复，`resume`/`hc_agents renew` 复用已记录 thinking；Pi worker 可用 `hc_agents action list`/`send` 联系兄弟（兄弟不能互相 `read`），主 agent 判断是否需在 prompt 中说明与兄弟直系子代理的协作路径。其他 harness 是二等公民外部程序，只由配置在 Pi 有效设置 `pi-hc.harnessPlugins` 或 `PI_HC_HARNESS_PLUGINS` 的 harness 插件提供（插件声明 `run`、可选模型适配器、就绪条件和 `prepareLaunch`；pi-hc 不内置具体产品 harness，也不读取 Herdr `programs.json`）；普通外部程序原样运行 `run` 并拒绝模型选择，支持模型适配器的外部 harness 可按策略传模型参数。prompt 通过 hc `terminal.send` 发送，并附加 `[pi-hc]` 说明告知可直接用 `hc ls`/`hc send`/`hc read`/`hc wait` 并把结果 `hc send <父地址> "<message>"` 回报；外部 harness 不支持 `thinking`/`contextWindow`/`agent`/`maxTurns`/`maxSteps`/`sessionFile`/`fork`/`resume`/`renew`，pi-hc 不模拟 Pi 的 session/通知/用量/depth 只读策略。
+   - `hc_agent`（配合 Herdr）：`spawn` / `resume` / `fork` / `list` / `history` / `help`，通过 `harness` 选择 agent harness。省略或 `"pi"` 是 Pi 一等公民 worker：在 herdr-core 子终端启动隔离 Pi 会话（Herdr app 仅将其列为当前 agent 下侧边栏中的 sub-agent，不占用 pane、不 split），用 hc `terminal.send` 发送初始任务，worker 用 `hc_agents action send` 汇报；`spawn`/`fork` 的 `thinking` 必填且在顶层显式指定（`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`），简单侦察/查找/机械工作用 `low`，一般派发用 `medium`/`high`，只有很强任务需要架构设计规划/研究学习才用 `xhigh`/`max`（DeepSeek V4.1 只建议 `high`）；Pi 策略（`pi-hc.subagent.harnesses.pi`）决定允许的模型、thinking 和 contextWindow，未配置或非法时 `spawn`/`fork`/`resume` 在创建终端前失败并提示模型先让用户配置；显式 `model`/profile/`thinking` 必须在允许列表内，省略 `model` 时用允许的父模型或第一个配置模型，`contextWindow` 超上限报错；模型、thinking、contextWindow 写入历史并在 `resume` 恢复，`resume`/`hc_agents renew` 复用已记录 thinking；Pi worker 可用 `hc_agents action list`/`send` 联系兄弟（兄弟不能互相 `read`），主 agent 判断是否需在 prompt 中说明与兄弟直系子代理的协作路径。其他 harness 是二等公民外部程序，只由配置在 Pi 有效设置 `pi-hc.harnessPlugins` 或 `PI_HC_HARNESS_PLUGINS` 的 harness 插件提供（插件声明 `run`、可选模型适配器、就绪条件和 `prepareLaunch`；pi-hc 不内置具体产品 harness，也不读取 Herdr `programs.json`）；普通外部程序原样运行 `run` 并拒绝模型选择，支持模型适配器的外部 harness 可按策略传模型参数。prompt 通过 hc `terminal.send` 发送，并附加 `[pi-hc]` 说明告知可直接用 `hc ls`/`hc send`/`hc read`/`hc wait` 并把结果 `hc send <父地址> "<message>"` 回报；外部 harness 不支持 `thinking`/`contextWindow`/`agent`/`maxTurns`/`maxSteps`/`sessionFile`/`fork`/`resume`/`renew`，pi-hc 不模拟 Pi 的 session/通知/用量/depth 只读策略。
    - `hc_terminal`（配合 Herdr）：在专用 herdr-core 终端里维护持久交互 shell，动作 `open` / `send` / `wait` / `read` / `signal` / `close` / `list`。`send` 可加 `wait: true` 等待命令结束并返回退出码与输出；`wait` 支持字面量/正则屏幕等待与日志文件 `file` 追踪；`signal` 支持 `ctrl+c` / `ctrl+d` / `ctrl+z` / `esc` / `enter`。打开的 shell 不带 Herdr 放置 label，只在后台运行，不会在主窗口产生 pane/split；master 和 depth 1 worker 注册该工具，只读 depth 2 leaf 不注册；`session_shutdown` 会 kill/remove 仍打开的 shell，空闲 shell 会收到排队 follow-up 提醒（不唤醒 agent，前台有任务时不催）。
    - `ask_user_question`：交互式提问，阻塞时由 Pi 原生 OSC 7501 标记 blocked。
    - 所有工具（`hc_agents`、`hc_agent`、`hc_terminal`、`ask_user_question`）均声明 `outputSchema` 并返回与 `details` 一致的 `structuredContent`，Pi codemode 脚本可直接读取结构化结果；其中 `hc_agents` / `hc_agent` 的结果带有 `action` 字段区分动作。
@@ -41,12 +41,49 @@ pi -e /path/to/pi-hc/src/index.ts
 
 ## 委派、消息与生命周期
 
+父级扩展只接收来自交互输入、可通过 core 确认为直属子 Agent 的完整 `<hc from="…">…</hc>` 信封。用户输入、带图消息、父级派工、同级通信以及无法确认来源的文本继续走 Pi 的默认路径。PTY 没有独立的发送者认证，手工粘贴与真实子终端完全一致的信封也可能被识别为汇报。
+
+- 工作期间按 `taskId` 分组，缺少 ID 时按终端地址分组。保留组内原文与顺序，在 `turn_end` 追加一条 `pi-hc-reports` 消息。最后一轮之后新到的报告可由 `agent_before_settle` 补交。用户输入已经排队时先交给 Pi，报告延后。
+- 空闲时从首条报告起收集 200 毫秒，再触发一次处理。中断后暂停自动唤醒，等下一次工作开始。接收记录随 Pi 会话保存，重新打开时只恢复当前分支上尚未交付的部分。已写入的原始消息仍可用 `hc_agents inbox` 查看，合并不会自动 ack。
+- Pi 界面在压缩期间可能先显示原始排队文本。扩展在 Pi 调用 input 钩子后才接收这些消息。发送接口、自动状态通知和全局 Steering 设置保持不变。
+
 有派工权限的会话在每轮开始时从 Pi 有效设置生成 `pi-hc-policy`。模型列表表示策略允许的选择，提供方可用性和 profile 可能进一步限制选择。思考档位取白名单和 `maxThinking` 的交集。段落不含时间、任务 ID 或实时成员状态。用脚本修改文件后需让 Pi 重载设置。
 
 1. 委派前查看已有成员。用 `hc_agents list` 检查直属成员的 `lifecycle`、目录和任务。新 Pi 成员提供 `taskId`、`launchModel`、`launchThinking`，后两项记录启动值。向职责和配置匹配的 `reusable` 成员发送后续任务。独立审查或上下文无关时新建。明确目标、文件归属、共享接口、验证和完成条件。
 2. `working` 成员继续执行，`inspect` 成员先核查状态。只汇报阻塞、决策、依赖变化、要求的进度和一次最终结果。最终报告包含结果、改动、验证、剩余风险。消息回执只表示已投递。
 3. 同一扩展实例按会话、发送方任务、目标和规范化文本合并并发及 30 秒内重复的 `hc_agents send`，最多保留最近 128 条成功回执。去重返回原回执和 `sent: false, duplicate: true`，不会新增收件记录。需要明确重发时用 `force: true`。失败可重试。不同措辞、首次派工和外部程序直接执行的 `hc send` 不参与去重。
 4. 先核验报告，保留可能继续工作的成员。清理冗余成员时记录任务 ID，调用 `hc_agents({action:"rm",target:"t2",only_if_done:true})`。删除前复查终端身份、完成状态、工具活动及存活下级。检查与关闭是独立操作。未传此参数的 rm 保留原有强制移除行为。用 `include_finished: true` 查看仍有终端记录的已退出成员。已关闭的 Pi 任务可按已保存的 taskId 恢复再派工。
+
+## 会话恢复和按需查询
+
+接收方通过 `pi.appendEntry` 写入 `pi-hc-report-received`，每条分配独立的本地 ID，与原始 Inbox 的 messageId 分开。收件记录不直接进入模型上下文。聚合消息的 `details.reportIds` 是提交凭据。重载、切换分支及恢复会话时，扩展按当前 Pi session ID 和分支重建缓冲，排除已提交的 ID。即使聚合已提出但在 Pi 提交前退出，下次也可以找回原文。仅打开会话不会触发推理，待用户继续工作后在合适的轮次交付。提交表示写入会话，不代表模型读过或执行完毕。
+
+持久化遵循 Pi 的会话保存规则。`--no-session`、尚未写出会话文件的新会话、未进入 input 钩子的终端输入无法保证跨进程恢复。写收件记录失败时保留原输入路径。旧版 Inbox 不自动重放。
+
+按需查询示例：
+
+```ts
+hc_agent({ action: "history", limit: 5 })
+hc_agent({ action: "history", taskId: "c0914627" })
+hc_agent({ action: "history", taskId: "c0914627", reports: true, limit: 3 })
+hc_agent({ action: "history", reports: true, offset: 10 })
+```
+
+- 任务页按当前父 Pi 会话过滤，包含跨工作目录任务，每个 taskId 只返回最近一次启动摘要。旧记录必须能通过 worker 标记核对父会话与任务 ID。历史地址仅供参考，实时状态用 list 确认。
+- 按 taskId 或唯一前缀（至少四个字符）查看工作目录、模型、会话 ID 和恢复方式。Pi 文件存在时返回 `resume` 参数，实际恢复仍需通过原有策略、profile 和会话检查。文件不存在时标记 `session-missing`。不会把新建会话当成恢复成功。
+- 报告页查询当前会话分支中保存的原文，按接收顺序倒序排列，`committed` 表示已经写入聚合消息。任务页和报告页默认 10 条，最多 50 条，下一页使用返回的 `nextOffset`。历史查询不启动程序、不 ack、不修改投递记录。
+- 支持自行分配 session ID 的外部插件可在 `prepareLaunch` 返回 `recovery`。下面的示例假设外部程序支持指定 ID 和按 ID 恢复。实际参数由各插件决定。
+
+```js
+prepareLaunch({ taskId }) {
+  return {
+    args: ["--session-id", taskId],
+    recovery: { sessionId: taskId, resumeArgv: ["example-agent", "resume", taskId] }
+  }
+}
+```
+
+只提供可公开的参数，禁止放入凭据或环境变量。扩展将元数据保存在本地任务历史中，仅在详情查询时返回，不执行命令。无法获知会话 ID 时省略 recovery。没有恢复命令的外部任务显示 `unavailable`，外部 harness 仍不支持 Pi 的原生 resume。
 
 ## Agent harness 与 Subagent 策略（按 harness）
 

@@ -59,6 +59,11 @@ export interface HistoryEntry {
   workspaceId: string;
   cwd: string;
   description: string;
+  /** Session that delegated this generation and the worker's own session identity. */
+  parentSessionId?: string;
+  sessionId?: string;
+  /** Explicit plugin recovery metadata. Never infer this from the original launch command. */
+  resumeArgv?: string[];
   /** Child-agent session file, preferred when resuming. */
   sessionFile: string | null;
   /** Agent harness id (pi first-class; external harnesses from configured harness plugins). */

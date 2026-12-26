@@ -33,6 +33,8 @@ export interface HarnessModelAdapter {
 }
 
 export interface HarnessLaunchContext {
+  /** Stable pi-hc task id for plugins that allocate their own session at launch. */
+  taskId?: string;
   env: NodeJS.ProcessEnv;
   harness: HarnessDefinition;
   model: string | null;
@@ -41,6 +43,8 @@ export interface HarnessLaunchContext {
 }
 
 export interface HarnessLaunchPreparation {
+  /** Public recovery metadata only. No credentials, environment or shell fragments. */
+  recovery?: { sessionId: string; resumeArgv?: string[] };
   /** Extra environment variables for this child terminal only. */
   env?: Record<string, string>;
   /** Extra launch arguments appended after the run/model args. */

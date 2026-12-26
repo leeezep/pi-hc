@@ -23,7 +23,7 @@ import {
 import { CONTEXT_WINDOW_ENV, parseContextWindow } from './context-window.ts';
 import type { CoreClientLike, CoreEnv, TerminalInfo } from './core-client.ts';
 import { delegationEnv } from './delegation-core.ts';
-import { loadFamily, HARNESS_LABEL_KEY, piLaunchLabels } from './family-core.ts';
+import { loadFamily, HARNESS_LABEL_KEY, piLaunchLabels, TASK_ID_LABEL_KEY } from './family-core.ts';
 import {
   appendHistory,
   latestGeneration,
@@ -33,6 +33,7 @@ import {
   type HistoryWorktree,
 } from './history-store.ts';
 import { platformPaths } from './platform-paths.ts';
+import { queryTaskHistory, resolveTaskIdQuery } from './task-history.ts';
 import { bareSessionId } from './session-utils.ts';
 import {
   allocateSubSlug,
@@ -67,6 +68,7 @@ import {
   externalLaunchArgv,
   PI_HARNESS_ID,
   type HarnessDefinition,
+  type HarnessLaunchPreparation,
 } from './harness.ts';
 import { prepareHarnessLaunch, resolveHarness } from './harness-plugins.ts';
 import { toolError } from './tool-error.ts';
@@ -91,6 +93,7 @@ import {
 import {
   childSessionDir,
   SESSION_FILE_LABEL_KEY,
+  SESSION_ID_LABEL_KEY,
 } from './transcript-core.ts';
 import { HC_AGENT_OUTPUT_SCHEMA } from './output-schemas.ts';
 import { swallow } from './swallow.ts';
@@ -137,6 +140,7 @@ const SUBAGENT_MANUAL = [
   '',
   'list — live direct children with address, status, task and session file. Use `hc_agents action list` for the full local family (parent, siblings, peers).',
   '',
+  'history — read only this parent session’s tasks. Page through summaries, supply taskId for session and recovery details, or reports:true for saved reports (optionally filter by taskId). Plugin resumeArgv is informational and never executed.',
   'History rows live under ~/.pi/agent/pi-hc/history/<cwd>/history.jsonl.',
 ].join('\n');
 function capacityDetails(reservation: CapacityReservation) {
@@ -172,23 +176,6 @@ function historyFileFor(cwd: string): string {
   return preferredHistoryFile(dirname(defaultAgentSessionsDir()), cwd);
 }
 
-function resolveTaskIdQuery(
-  query: string,
-  candidates: Iterable<string>,
-): { ok: true; taskId: string } | { ok: false; error: string } {
-  const trimmed = query.trim();
-  if (!trimmed) return { ok: false, error: 'taskId is required.' };
-  const unique = Array.from(new Set(candidates));
-  const exact = unique.find((candidate) => candidate === trimmed);
-  if (exact) return { ok: true, taskId: exact };
-  if (trimmed.length < 4) return { ok: false, error: `task id prefix "${trimmed}" is too short (minimum 4 characters).` };
-  const lower = trimmed.toLowerCase();
-  const matches = unique.filter((candidate) => candidate.toLowerCase().startsWith(lower));
-  if (matches.length === 1) return { ok: true, taskId: matches[0]! };
-  if (matches.length > 1) return { ok: false, error: `ambiguous task id "${trimmed}" matches ${matches.slice(0, 5).join(', ')}${matches.length > 5 ? `, ... (+${matches.length - 5} more)` : ''}.` };
-  return { ok: false, error: `unknown task id "${trimmed}".` };
-}
-
 function writeHistoryRow(entry: HistoryEntry): void {
   appendHistory(historyFileFor(entry.cwd), entry);
 }
@@ -202,6 +189,9 @@ function historyRow(opts: {
   cwd: string;
   description: string;
   sessionFile: string | null;
+  parentSessionId: string;
+  sessionId?: string;
+  resumeArgv?: string[];
   harness?: string;
   launchCommand: string[];
   agentProfile?: AgentLaunch;
@@ -227,6 +217,9 @@ function historyRow(opts: {
     cwd: opts.cwd,
     description: opts.description,
     sessionFile: opts.sessionFile,
+    parentSessionId: opts.parentSessionId,
+    ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+    ...(opts.resumeArgv ? { resumeArgv: opts.resumeArgv } : {}),
     ...(opts.harness ? { harness: opts.harness } : {}),
     launchCommand: opts.launchCommand,
     ...(opts.slug ? { slug: opts.slug } : {}),
@@ -556,8 +549,10 @@ export function registerSubagentTool(
     let externalEnv: Record<string, string> = {};
     let externalExtraArgs: string[] = [];
     let externalNotes: string[] = [];
+    let recovery: HarnessLaunchPreparation['recovery'];
     if (!piHarness) {
       const prepared = await prepareHarnessLaunch(harness, {
+        taskId,
         env: harnessEnv,
         model,
       });
@@ -565,6 +560,7 @@ export function registerSubagentTool(
       externalEnv = prepared.env;
       externalExtraArgs = prepared.args;
       externalNotes = prepared.notes;
+      recovery = prepared.recovery;
     }
 
     const cwdParam = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : null;
@@ -645,7 +641,7 @@ export function registerSubagentTool(
           description,
           labels: {
             [HARNESS_LABEL_KEY]: harness.id,
-            ...(piHarness ? piLaunchLabels(taskId, model, thinking) : {}),
+            ...(piHarness ? piLaunchLabels(taskId, model, thinking) : { [TASK_ID_LABEL_KEY]: taskId }),
             [DEPTH_LABEL_KEY]: String(agentProfile?.depth ?? scope.depth + 1),
             [MAX_DEPTH_LABEL_KEY]: String(agentProfile?.maxDepth ?? policy.maxDepth),
             ...(forkFile ? { [FORK_LABEL_KEY]: bareSessionId(forkFile) } : {}),
@@ -680,6 +676,8 @@ export function registerSubagentTool(
         cwd,
         description,
         sessionFile,
+        parentSessionId: deps.getSessionId(),
+        ...(piHarness ? { sessionId: terminal.labels[SESSION_ID_LABEL_KEY] } : recovery),
         harness: harness.id,
         launchCommand: [...argv],
         ...(agentProfile ? { agentProfile } : {}),
@@ -910,6 +908,8 @@ export function registerSubagentTool(
         cwd: latest.cwd,
         description: latest.description,
         sessionFile,
+        parentSessionId: deps.getSessionId(),
+        sessionId: terminal.labels[SESSION_ID_LABEL_KEY],
         harness: PI_HARNESS_ID,
         launchCommand: [...argv],
         ...(launch ? { agentProfile: launch } : {}),
@@ -1067,6 +1067,7 @@ export function registerSubagentTool(
         Type.Literal('resume'),
         Type.Literal('fork'),
         Type.Literal('list'),
+        Type.Literal('history'),
         Type.Literal('help'),
       ], { description: 'Default spawn' })),
       description: Type.Optional(Type.String({ description: '[spawn] Short task label shown in Herdr and the TUI widget' })),
@@ -1091,7 +1092,10 @@ export function registerSubagentTool(
       })),
       maxTurns: Type.Optional(Type.Integer({ minimum: 1, description: '[spawn/resume/fork] Pi harness only: report once when this many user turns is reached; never kill' })),
       maxSteps: Type.Optional(Type.Integer({ minimum: 1, description: '[spawn/resume/fork] Pi harness only: report once when this many assistant toolCall blocks is reached; never kill' })),
-      taskId: Type.Optional(Type.String({ description: '[resume] Task id (or unique prefix) from the history ledger' })),
+      offset: Type.Optional(Type.Integer({ minimum: 0, description: '[history] Page offset (default 0)' })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: '[history] Page size (default 10)' })),
+      reports: Type.Optional(Type.Boolean({ description: '[history] Read saved reports on the current branch, newest first' })),
+      taskId: Type.Optional(Type.String({ description: '[resume/history] Task id (or unique prefix) from the history ledger' })),
       target: Type.Optional(Type.String({ description: '[fork] Fork this managed direct child session instead of the current session' })),
       sessionFile: Type.Optional(Type.String({ description: '[fork] Existing Pi JSONL session to fork (alternative to target)' })),
     }),
@@ -1107,11 +1111,17 @@ export function registerSubagentTool(
       if (action === 'resume') return executeResume(flat, toolCtx);
       if (action === 'fork') return executeFork(flat, toolCtx);
       if (action === 'list') return executeList();
+      if (action === 'history') {
+        const manager = (toolCtx as { sessionManager?: { getBranch(): unknown[] } } | undefined)?.sessionManager;
+        const details = queryTaskHistory(flat, deps.getSessionId(),
+          () => readHistoryTree(dirname(defaultAgentSessionsDir())), () => manager?.getBranch() ?? []);
+        return { content: [{ type: 'text', text: JSON.stringify(details) }], details, structuredContent: details };
+      }
       if (action === 'help') {
         const details = { action: 'help' };
         return { content: [{ type: 'text', text: SUBAGENT_MANUAL }], details, structuredContent: details };
       }
-      return toolError(`Error: unknown action "${action}" (valid: spawn, resume, fork, list, help)`);
+      return toolError(`Error: unknown action "${action}" (valid: spawn, resume, fork, list, history, help)`);
     },
   }, deps.telemetry));
   return { renewChild };

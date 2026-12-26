@@ -120,6 +120,21 @@ test('subagent spawn: launches a core terminal with agent/task labels, waits for
   assert.equal(history.length, 1);
   assert.equal(history[0]!.description, 'fix bug');
   assert.equal(history[0]!.sessionFile, sessionFile);
+  assert.equal(history[0]!.sessionId, 'child-session');
+  assert.equal(history[0]!.parentSessionId, 'master-session-id');
+  const page = await execute(pi, { action: 'history' });
+  assertStructured(pi.tools.get('hc_agent')!, page);
+  assert.doesNotMatch(page.content[0]!.text, /sessionFile|launchCommand|resumeArgv|child-session/);
+  const detail = await execute(pi, { action: 'history', taskId: String(result.details.taskId).slice(0, 8) });
+  assertStructured(pi.tools.get('hc_agent')!, detail);
+  assert.match(detail.content[0]!.text, /session-missing/);
+  writeFileSync(sessionFile, '{}\\n');
+  const available = await execute(pi, { action: 'history', taskId: result.details.taskId });
+  assertStructured(pi.tools.get('hc_agent')!, available);
+  assert.match(available.content[0]!.text, /"resume":\{"action":"resume"/);
+  const reports = await execute(pi, { action: 'history', reports: true });
+  assertStructured(pi.tools.get('hc_agent')!, reports);
+  assert.equal(runCalls.length, 1, 'lookup never launches a process');
   assert.equal(history[0]!.thinking, 'high');
   assert.equal(history[0]!.status, 'running');
 });
@@ -1137,8 +1152,9 @@ function writeHarnessPlugin(home: TempHome, mode: 'normal' | 'failing-prepare' =
   const path = join(dir, 'external-plugin.cjs');
   const prepareLaunch = mode === 'failing-prepare'
     ? "prepareLaunch() { throw new Error('MCP configuration failed'); }"
-    : `prepareLaunch() {
+    : `prepareLaunch({taskId}) {
         return {
+          recovery: {sessionId: taskId, resumeArgv: ['codefree-o', 'resume', taskId]},
           env: { OPENCODE_TEST_MANAGED_CONFIG_DIR: '/tmp/pi-hc-external-managed' },
           notes: ['external MCP: disabled (2 servers; set EXTERNAL_MCP=on to opt out)'],
         };
@@ -1238,6 +1254,11 @@ test('subagent spawn external harness: launches plugin harness with model flag, 
   assert.equal(history[0]!.model, 'codefree/b');
   assert.equal(history[0]!.sessionFile, null);
   assert.deepEqual(history[0]!.launchCommand, ['codefree-o', '--no-open', '-m', 'codefree/b']);
+  const lookup = await execute(pi, { action: 'history', taskId: result.details.taskId });
+  assertStructured(pi.tools.get('hc_agent')!, lookup);
+  assert.deepEqual((lookup.details.task as { resumeArgv: string[] }).resumeArgv, ['codefree-o', 'resume', result.details.taskId]);
+  assert.doesNotMatch(lookup.content[0]!.text, /--no-open|OPENCODE_TEST|launchCommand/);
+  assert.equal(runCalls.length, 1);
 
   // Omitted model defaults to the first allowlisted model.
   const second = await execute(pi, {

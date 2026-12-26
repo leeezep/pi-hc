@@ -44,7 +44,7 @@ export type HarnessResolveResult =
   | { ok: false; error: string };
 
 export type HarnessLaunchPreparationResult =
-  | { ok: true; env: Record<string, string>; args: string[]; notes: string[] }
+  | { ok: true; env: Record<string, string>; args: string[]; notes: string[]; recovery?: HarnessLaunchPreparation['recovery'] }
   | { ok: false; error: string };
 
 interface LoadedPlugin {
@@ -343,7 +343,7 @@ function copyStringList(raw: unknown, label: string): { ok: true; values: string
 /** Run the plugin's launch preparation hook and normalize its env/args/notes result. */
 export async function prepareHarnessLaunch(
   harness: HarnessDefinition,
-  opts: { env?: NodeJS.ProcessEnv; agentDir?: string; model?: string | null } = {},
+  opts: { env?: NodeJS.ProcessEnv; agentDir?: string; model?: string | null; taskId?: string } = {},
 ): Promise<HarnessLaunchPreparationResult> {
   const empty: HarnessLaunchPreparationResult = { ok: true, env: {}, args: [], notes: [] };
   if (harness.kind === 'pi' || !harness.prepareLaunch) return empty;
@@ -352,6 +352,7 @@ export async function prepareHarnessLaunch(
   let raw: HarnessLaunchPreparation | void;
   try {
     raw = await harness.prepareLaunch({
+      ...(opts.taskId ? { taskId: opts.taskId } : {}),
       env,
       harness,
       model: opts.model ?? null,
@@ -373,6 +374,21 @@ export async function prepareHarnessLaunch(
   if (!argsResult.ok) return argsResult;
   const notesResult = copyStringList(raw.notes, `${label}.notes`);
   if (!notesResult.ok) return notesResult;
-  return { ok: true, env: envResult.env, args: argsResult.values, notes: notesResult.values };
+  let recovery: HarnessLaunchPreparation['recovery'];
+  if (raw.recovery !== undefined) {
+    const data = raw.recovery;
+    if (!isRecord(data) || typeof data.sessionId !== 'string' || !data.sessionId.trim() || /[\r\n\0]/.test(data.sessionId)) {
+      return { ok: false, error: `${label}.recovery.sessionId must be a non-empty string` };
+    }
+    recovery = { sessionId: data.sessionId };
+    if (data.resumeArgv !== undefined) {
+      const argv = copyStringList(data.resumeArgv, `${label}.recovery.resumeArgv`);
+      if (!argv.ok || !argv.values[0]?.trim() || argv.values.some(arg => /[\r\n\0]/.test(arg))) {
+        return { ok: false, error: `${label}.recovery.resumeArgv must contain a program and plain string arguments` };
+      }
+      recovery.resumeArgv = argv.values;
+    }
+  }
+  return { ok: true, env: envResult.env, args: argsResult.values, notes: notesResult.values, ...(recovery ? { recovery } : {}) };
 }
 
