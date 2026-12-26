@@ -55,6 +55,10 @@ const familyTerminal = () => Type.Object({
   status: Type.Union([coreStatus(), Type.Null()]),
   agent: nullableString(),
   task: nullableString(),
+  taskId: Type.Optional(Type.String()),
+  launchModel: Type.Optional(Type.String()),
+  launchThinking: Type.Optional(Type.String()),
+  lifecycle: Type.Optional(Type.Union([Type.Literal('reusable'), Type.Literal('working'), Type.Literal('inspect'), Type.Literal('finished')])),
   activity: nullableString(),
   exit_code: nullableInteger(),
 });
@@ -224,6 +228,7 @@ export const HC_AGENTS_OUTPUT_SCHEMA = Type.Union([
     action: Type.Literal('send'),
     target: Type.String(),
     sent: Type.Boolean(),
+    duplicate: Type.Optional(Type.Boolean()),
     receipt: receipt(),
   }),
   Type.Object({

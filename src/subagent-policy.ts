@@ -11,7 +11,7 @@
  */
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { isThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from './thinking.ts';
+import { isThinkingLevel, maxThinkingFromSettings, THINKING_LEVELS, type ThinkingLevel } from './thinking.ts';
 
 export const PI_HARNESS_ID = 'pi';
 
@@ -285,6 +285,31 @@ export function parseSubagentPolicySettings(settings: unknown): SubagentPolicyPa
   if (!parsed.ok) return parsed;
   if (!parsed.settings.pi) return { ok: false, kind: 'unconfigured' };
   return { ok: true, policy: parsed.settings.pi };
+}
+
+/** Stable per-turn projection of the same merged settings used for launch checks. */
+export function delegationPolicyPrompt(settings: unknown): string {
+  const parsed = parseSubagentSettings(settings);
+  const lines = ['Effective worker policy. Use only allowed choices. A profile can restrict these further.'];
+  const pi = parsed.ok ? parsed.settings.pi : null;
+  let levels = pi?.thinkingLevels ?? [];
+  try {
+    const cap = maxThinkingFromSettings(settings);
+    if (cap) levels = levels.filter(level => THINKING_LEVELS.indexOf(level) <= THINKING_LEVELS.indexOf(cap));
+  } catch {
+    levels = [];
+  }
+  if (pi && levels.length) {
+    lines.push(`Pi models ${JSON.stringify(pi.models)}, thinking ${JSON.stringify(levels)}, contextWindow ${pi.contextWindow ?? 'model default (no policy cap)'}.`);
+  } else {
+    lines.push('Pi delegation unavailable. Check missing, invalid or conflicting settings with /pi-hc-settings.');
+  }
+  if (parsed.ok) {
+    for (const [id, policy] of Object.entries(parsed.settings.external)) {
+      lines.push(`External ${JSON.stringify(id)} models ${policy.models.length ? JSON.stringify(policy.models) : 'omit model'}. Omit thinking.`);
+    }
+  }
+  return lines.join('\n');
 }
 
 export function subagentSettingsPath(env: NodeJS.ProcessEnv = process.env): string {

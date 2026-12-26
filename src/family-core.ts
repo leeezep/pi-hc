@@ -9,6 +9,18 @@ export const AGENT_LABEL_KEY = 'pihc.agent';
 export const AGENT_LABEL_VALUE = '1';
 export const PEER_LABEL_KEY = 'pihc.peer';
 export const PEER_LABEL_VALUE = '1';
+const TASK_ID_LABEL_KEY = 'pihc.task-id';
+const MODEL_LABEL_KEY = 'pihc.launch-model';
+const THINKING_LABEL_KEY = 'pihc.launch-thinking';
+
+export function piLaunchLabels(taskId: string, model: string | null, thinking: string | null): Record<string, string> {
+  return {
+    [TASK_ID_LABEL_KEY]: taskId,
+    ...(model ? { [MODEL_LABEL_KEY]: model } : {}),
+    ...(thinking ? { [THINKING_LABEL_KEY]: thinking } : {}),
+  };
+}
+
 export const TASK_LABEL_KEY = 'pihc.task';
 export const ACTIVITY_LABEL_KEY = 'pihc.activity';
 /** Set to `1` while a tool call is executing; parent-side stall detection uses a longer threshold. */
@@ -38,6 +50,10 @@ export interface FamilyTerminal {
   status: CoreStatus | null;
   agent: string | null;
   task: string | null;
+  taskId?: string;
+  launchModel?: string;
+  launchThinking?: string;
+  lifecycle?: 'reusable' | 'working' | 'inspect' | 'finished';
   activity: string | null;
   exit_code: number | null;
 }
@@ -88,7 +104,16 @@ export function buildFamily(opts: {
   return {
     self: summarizeFamilyTerminal(opts.self),
     parent: opts.parent ? summarizeFamilyTerminal(opts.parent) : null,
-    children: children.map(summarizeFamilyTerminal),
+    children: children.map((child): FamilyTerminal => ({
+      ...summarizeFamilyTerminal(child),
+      ...(child.labels[TASK_ID_LABEL_KEY] ? { taskId: child.labels[TASK_ID_LABEL_KEY] } : {}),
+      ...(child.labels[MODEL_LABEL_KEY] ? { launchModel: child.labels[MODEL_LABEL_KEY] } : {}),
+      ...(child.labels[THINKING_LABEL_KEY] ? { launchThinking: child.labels[THINKING_LABEL_KEY] } : {}),
+      lifecycle: child.state === 'finished' ? 'finished'
+        : child.labels[TOOL_ACTIVE_LABEL_KEY] === '1' || child.status === 'working' ? 'working'
+        : child.statusApp === 'pi' && (child.status === 'idle' || child.status === 'done') ? 'reusable'
+        : 'inspect',
+    })),
     siblings: siblings.map(summarizeFamilyTerminal),
     peers: peers.map(summarizeFamilyTerminal),
   };

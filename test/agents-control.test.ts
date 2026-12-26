@@ -1,5 +1,5 @@
 /** hc_agents tool: global ls, session-preserving renew orchestration, stop/rm and receipts. */
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TerminalInfo } from '../src/core-client.ts';
 import { registerAgentsTool } from '../src/agents-tool.ts';
@@ -166,8 +166,24 @@ test('hc_agents stop interrupts/kills a child and rm kills then removes it', asy
       client,
       env: { socketPath: '/tmp/hc.sock', terminalId: 't2' },
     });
-    return { pi, calls };
+    return { pi, calls, records: h.records };
   };
+
+  const guarded = (worker: ReturnType<typeof make>) => worker.pi.tools.get('hc_agents')!.execute!(
+    'tc', { action: 'rm', target: 't3', only_if_done: true }, undefined, undefined, {},
+  ) as Promise<unknown>;
+  for (const worker of [make({ status: 'working' }), make({ status: 'blocked' }),
+    make({ status: 'done', labels: { ...agentLabels(false), 'pihc.tool-active': '1' } })]) {
+    await assert.rejects(guarded(worker), /not safe to remove/);
+    assert.deepEqual(worker.calls, []);
+  }
+  const parent = make({ status: 'done' });
+  parent.records.set('t4', terminalInfo({ id: 't4', parent: 't3' }));
+  await assert.rejects(guarded(parent), /not safe to remove/);
+  assert.deepEqual(parent.calls, []);
+  parent.records.delete('t4');
+  await guarded(parent);
+  assert.deepEqual(parent.calls, ['kill:t3', 'rm:t3']);
 
   const first = make();
   const interrupted = await first.pi.tools.get('hc_agents')!.execute!(
@@ -241,6 +257,52 @@ test('hc_agents send uses hc terminal.send, tags messages with the sender taskId
   assert.equal(sent.at(-1)!.target, 't1');
   assert.match(sent.at(-1)!.text, /Automatic notice/);
   await assert.rejects(execute('tc', { action: 'send', message: '' }, undefined, undefined, {}) as Promise<unknown>, /message/i);
+}));
+
+test('send coalesces concurrent and recent duplicates without hiding failed retries or deliberate repeats', withCleanup(async cleanup => {
+  cleanup.env().set('PI_CODING_AGENT_DIR', cleanup.tempDir('send-dedup').path);
+  const { client } = labelCore([
+    terminalInfo({ id: 'p', labels: agentLabels(true) }),
+    ...['a', 'b'].map(id => terminalInfo({ id, parent: 'p', labels: agentLabels(false) })),
+  ]);
+  let attempts = 0;
+  let session = 'first';
+  const pi = fakePi();
+  registerAgentsTool(pi as never, {
+    env: { terminalId: 'p', socketPath: '/sock' }, getSessionId: () => session,
+    client: { ...client, send: async () => {
+      if (++attempts === 1) throw new Error('offline');
+    } },
+  });
+  const tool = pi.tools.get('hc_agents')!;
+  const send = async (target = 'a', force = false, message = 'check build') => {
+    const result = await tool.execute!('tc', { action: 'send', target, message, force }, undefined, undefined, {}) as {
+      details: { sent: boolean; duplicate?: boolean; receipt: { messageId: string } };
+    };
+    assertStructured(tool, result);
+    return result.details;
+  };
+  await assert.rejects(send(), /offline/);
+  const pair = await Promise.all([send(), send()]);
+  assert.equal(pair.filter(r => r.sent).length, 1);
+  assert.equal(pair.filter(r => r.duplicate).length, 1);
+  assert.equal(pair[0].receipt.messageId, pair[1].receipt.messageId);
+  assert.equal((await send()).sent, false);
+  assert.equal(listInbox('a').length, 1);
+  assert.equal(attempts, 2);
+  assert.equal((await send('b')).sent, true);
+  assert.equal((await send('a', true)).sent, true);
+  assert.equal((await send('a', false, 'check build again')).sent, true);
+  session = 'second';
+  assert.equal((await send()).sent, true);
+  assert.equal(attempts, 6);
+  const later = Date.now() + 30_001;
+  const clock = mock.method(Date, 'now', () => later);
+  try {
+    assert.equal((await send()).sent, true, 'expired receipt must not prevent a new delivery');
+  } finally {
+    clock.mock.restore();
+  }
 }));
 
 test('hc_agents inbox, ack and stats return structured content matching outputSchema', withCleanup(async (cleanup) => {

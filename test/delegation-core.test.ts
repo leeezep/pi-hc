@@ -51,6 +51,8 @@ test('buildDelegationSection: identity, self pane, and the delivery contract are
   assert.match(text, /siblings cannot read each other/i);
   assert.match(text, /master agent decides from the user task/i);
   assert.match(text, /hc from=/);
+  assert.match(text, /one completion report.*checks and results.*risks or blockers/);
+  assert.match(text, /Skip courtesy replies/);
   assert.match(text, /report exactly what blocks you/);
   // Unknown parent ids degrade to placeholders instead of empty strings.
   const bare = buildDelegationSection({ ...CTX, parentPaneId: '', parentSessionId: '' }, '');

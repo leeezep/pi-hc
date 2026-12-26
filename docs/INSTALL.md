@@ -39,6 +39,15 @@ pi -e /path/to/pi-hc/src/index.ts
 5. 自动父级通知由父会话自己的 pi-hc 扩展基于共享 core children watch 生成并注入父会话（`pi-hc-notice` 自定义消息）：普通完成通知合批、去重、父 agent 忙时延后到 `agent_settled` 才补发，并带 child 身份（`taskId`、pane、session）与 `[pi-hc progress] n/m` 进度；`error`/阻塞对话框/`aborted`/`stalled` 提醒立即进入队列但同样不打断正忙的父 agent。`stalled` 阈值默认 60s 并随子会话 thinking 级别放大（medium ×2、high ×5、xhigh/max ×10），工具执行中（`pihc.tool-active=1`）至少 240s，仅提醒不杀进程。已投递通知 key 持久化在 `<agentRoot>/pi-hc/notices/`；会话切换会重置状态，watch 重连做一次断线补偿。子会话 settle 后其自身按模型用量通过 `pi.appendUsage` 补记到父会话，水位保存在历史行上；父会话 footer = 父自有 + 直系子会话自有（fork 子会话排除继承条目）。
 6. core 或 app 重启后不恢复子终端；父会话用 `/resume` 恢复，历史记录里的任务可用 `hc_agent(action: "resume", taskId)` 新开子终端。
 
+## 委派、消息与生命周期
+
+有派工权限的会话在每轮开始时从 Pi 有效设置生成 `pi-hc-policy`。模型列表表示策略允许的选择，提供方可用性和 profile 可能进一步限制选择。思考档位取白名单和 `maxThinking` 的交集。段落不含时间、任务 ID 或实时成员状态。用脚本修改文件后需让 Pi 重载设置。
+
+1. 委派前查看已有成员。用 `hc_agents list` 检查直属成员的 `lifecycle`、目录和任务。新 Pi 成员提供 `taskId`、`launchModel`、`launchThinking`，后两项记录启动值。向职责和配置匹配的 `reusable` 成员发送后续任务。独立审查或上下文无关时新建。明确目标、文件归属、共享接口、验证和完成条件。
+2. `working` 成员继续执行，`inspect` 成员先核查状态。只汇报阻塞、决策、依赖变化、要求的进度和一次最终结果。最终报告包含结果、改动、验证、剩余风险。消息回执只表示已投递。
+3. 同一扩展实例按会话、发送方任务、目标和规范化文本合并并发及 30 秒内重复的 `hc_agents send`，最多保留最近 128 条成功回执。去重返回原回执和 `sent: false, duplicate: true`，不会新增收件记录。需要明确重发时用 `force: true`。失败可重试。不同措辞、首次派工和外部程序直接执行的 `hc send` 不参与去重。
+4. 先核验报告，保留可能继续工作的成员。清理冗余成员时记录任务 ID，调用 `hc_agents({action:"rm",target:"t2",only_if_done:true})`。删除前复查终端身份、完成状态、工具活动及存活下级。检查与关闭是独立操作。未传此参数的 rm 保留原有强制移除行为。用 `include_finished: true` 查看仍有终端记录的已退出成员。已关闭的 Pi 任务可按已保存的 taskId 恢复再派工。
+
 ## Agent harness 与 Subagent 策略（按 harness）
 
 `hc_agent` 通过顶层 `harness` 参数选择 agent harness：省略或 `"pi"` 是一等公民 Pi worker，拥有完整 Pi 策略、profile、显式 thinking、contextWindow、session/通知/用量账本、resume/fork/renew；`pi` 是唯一内置 harness。其他 harness 是二等公民外部程序，只由配置在 Pi 有效设置 `pi-hc.harnessPlugins` 或环境变量 `PI_HC_HARNESS_PLUGINS` 中的 harness 插件提供（支持 `.json`/JS 模块路径、包名或内联 JSON 对象；pi-hc 不内置具体产品 harness，也不读取 Herdr `programs.json`）。插件声明 `run` argv、可选模型适配器、就绪条件以及 `prepareLaunch`（见下文“外部 harness 插件”）。外部 harness 不注入 Pi 会话/环境变量；prompt 在插件声明的就绪条件满足后通过 hc `terminal.send` 发送，并附加 `[pi-hc]` 说明：告知它可以直接调用 `hc`（`hc ls`、`hc send <address> "<message>"`、`hc read`、`hc wait`），并可把最终结果 `hc send <父地址> "<message>"` 回报。外部 harness 不支持 `thinking`、`contextWindow`、`agent`、`maxTurns`/`maxSteps`、`sessionFile`、`fork`、`resume`、`renew`；pi-hc 不为其模拟 Pi 的 session、父级通知、用量账本或 depth 2 只读策略。
@@ -77,6 +86,10 @@ pi -e /path/to/pi-hc/src/index.ts
 推荐直接用 Pi 输入框指令 `/pi-hc-settings` 交互式配置：主菜单包含 harness 选择；Pi 显示 `model`（来源同 `/model`：优先 scoped models，否则可用模型，并保留当前已配置模型）、`thinking`（强度上限，选择某等级即允许该等级及以下全部等级）、`contextWindow`；由 harness 插件提供且支持模型的外部 harness 只显示 `model`（模型通过插件模型适配器的 `listArgs`/`parse`/`discover` 发现，并保留已配置模型），普通外部 harness 不显示模型编辑。勾选模型或从子界面返回时指针停留在当前行，不会跳回顶部。保存后自动重载立即生效。非交互用法：`/pi-hc-settings harnesses`、`show [harness]`、`--harness <id>`、`model <provider/model>`、`models <a,b>`、`thinking <level>`（Pi 强度上限）、`context <tokens|none>`（Pi）、`set [harness=<id>] model=<id> [thinking=<level>] [context=<tokens|none>]`、`reset [harness]`、`help`。单个允许模型写为字符串 `model`，多个写为 `models`。保存时保留其他设置项，默认写入系统级 `~/.pi/agent/settings.json`；若当前项目受信任且 `.pi/settings.json` 已定义 `pi-hc.subagent`，则写回项目覆盖层。未配置/非法策略提示也会指向该指令。
 
 ### 非交互脚本（AI 自我配置）
+
+脚本可初始化 Pi 策略。已有 `thinkingLevels` 时，脚本只允许保留或缩小集合，首次写入项目档位时也会检查系统档位。要增加档位或清除已有 Pi 策略，请由用户在 Pi 输入框运行 `/pi-hc-settings`。外部 harness 仍可单独重置。
+
+新建的 `hc_terminal` 会传递 `PI_HC_TOOL_SHELL=1`，其中启动的 Pi 跳过 pi-hc 注册，无法通过扩展另建派工树。升级后请重新打开旧工具终端。该标记无法防止同权限进程修改环境或直接写文件。
 
 AI 需要自行修改 `pi-hc.subagent` 策略时，只能运行包内脚本，禁止直接编辑 `~/.pi/agent/settings.json` 或项目 `.pi/settings.json`：
 

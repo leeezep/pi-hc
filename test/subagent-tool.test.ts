@@ -107,6 +107,7 @@ test('subagent spawn: launches a core terminal with agent/task labels, waits for
   assert.equal(run.env!.PI_HC_CONTEXT_WINDOW, undefined);
   assert.deepEqual(run.labels, {
     'pihc.agent': '1', 'pihc.harness': 'pi', 'pihc.depth': '1', 'pihc.max-depth': '2', 'pihc.task': 'fix bug',
+    'pihc.task-id': result.details.taskId, 'pihc.launch-model': result.details.model, 'pihc.launch-thinking': 'high',
   });
   assert.deepEqual(sendCalls, [{ target: 't2', text: 'do the thing' }], 'prompt goes through terminal.send, not a pipe');
   assert.equal(result.details.paneId, 't2');
@@ -169,6 +170,8 @@ test('subagent spawn: contextWindow override is validated, passed via env, persi
   const resumed = await execute(pi, { action: 'resume', taskId: result.details.taskId }, { cwd: repo });
   assert.equal(runCalls.length, 2);
   assert.equal(runCalls[1]!.env!.PI_HC_CONTEXT_WINDOW, '200000');
+  assert.equal(runCalls[1]!.labels?.['pihc.task-id'], result.details.taskId);
+  assert.equal(runCalls[1]!.labels?.['pihc.launch-thinking'], result.details.thinking);
   assert.equal(resumed.details.contextWindow, 200_000);
   assertStructured(pi.tools.get('hc_agent')!, resumed);
   assert.equal(readHistory(preferredHistoryFile(home.path, repo)).at(-1)!.contextWindow, 200_000);
@@ -225,6 +228,8 @@ test('subagent spawn: thinking is required; model :level suffix must match; rest
   assert.match(tool.promptSnippet ?? '', /plugin external harnesses are second-class/i);
   assert.match(tool.promptSnippet ?? '', /fork/i);
   assert.ok(tool.promptGuidelines?.some((line) => /`thinking` is REQUIRED/.test(line) && /DeepSeek V4\.1/.test(line) && /architecture design/.test(line)));
+  assert.ok(tool.promptGuidelines?.some(line => line.includes('Prefer send') && line.includes('resume by taskId')));
+  assert.ok(tool.promptGuidelines?.some(line => line.includes('completion criteria')));
   assert.ok(tool.promptGuidelines?.some((line) => /model :level suffix/.test(line) && /must match thinking/.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /pi-hc\.subagent/.test(line) && /missing or invalid/i.test(line) && /never edit settings files directly/i.test(line) && /bin[\\/]pi-hc-settings\.mjs/.test(line) && /--scope project/.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /harnessPlugins/.test(line) && /PI_HC_HARNESS_PLUGINS/.test(line) && /do not edit settings directly/i.test(line)));

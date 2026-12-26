@@ -46,6 +46,7 @@ import { platformPaths } from './platform-paths.ts';
 import { swallow } from './swallow.ts';
 import { instrumentToolDefinition, type TelemetryContext } from './telemetry-store.ts';
 import { bareSessionId } from './session-utils.ts';
+import { delegationPolicyPrompt } from './subagent-policy.ts';
 import { registerSubagentPolicyCommand } from './subagent-policy-command.ts';
 import { registerSubagentTool } from './subagent-tool.ts';
 import { registerTerminalTool } from './terminal-tool.ts';
@@ -77,10 +78,10 @@ export function resolveSessionId(ctx: unknown, sessionFile: string | null): stri
 }
 
 export default async function (pi: ExtensionAPI): Promise<void> {
-  const isSubagent = process.env.PI_HC_SUBAGENT === '1';
   // A tool shell inherits its caller's environment, including any worker identity.
   // Do not claim the shell as a new root or impersonate the caller.
   if (process.env.PI_HC_TOOL_SHELL === '1') return;
+  const isSubagent = process.env.PI_HC_SUBAGENT === '1';
   let warnedMissingHerdr = false;
   const agentProfile = installAgentProfile(pi);
   registerContextWindowOverride(pi);
@@ -137,6 +138,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
       client,
       env,
       getOwnTaskId,
+      getSessionId: () => sessionId,
       getDepthPolicy: () => currentPolicy,
       telemetry: telemetryContext,
       renewChild: (terminal, task, limits, toolCtx) => {
@@ -212,9 +214,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   });
 
   pi.on('before_agent_start', async (event) => {
-    if (!isSubagent) return;
     const sections = (event as { systemPromptOptions?: { sections?: Record<string, string> } }).systemPromptOptions?.sections;
     if (!sections) return;
+    if (env && currentPolicy.canSpawn && !currentPolicy.readOnly) {
+      sections['pi-hc-policy'] = delegationPolicyPrompt(pi.getSettings());
+    } else delete sections['pi-hc-policy'];
+    if (!isSubagent) return;
     if (delegation) sections['pi-hc-delegation'] = buildDelegationSection(delegation, env?.terminalId ?? '');
     else delete sections['pi-hc-delegation'];
   });

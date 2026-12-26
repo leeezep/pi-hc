@@ -125,6 +125,7 @@ export function buildExternalHarnessPrompt(
     'Work directly with hc from your shell when you need to coordinate; pi-hc tools are not available in this harness:',
     '- `hc ls` lists local terminals and agents (including labels such as pihc.task and your parent address).',
     '- `hc send <address> "<message>"` sends a message to another agent or terminal.',
+    '- Send updates only for decisions, blockers, shared dependencies or requested progress. Report outcome, changes, verification and remaining risks once per assignment, then end your turn.',
     '- `hc read <address>` reads a terminal screen, and `hc wait <address>` waits for its next change.',
     `- Report your final result (or a blocking question) to the parent with \`hc send ${parentAddress} "<message>"\`.`,
     '',

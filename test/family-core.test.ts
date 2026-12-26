@@ -26,7 +26,8 @@ test('buildFamily: root lists live children and other live root peers, excluding
     id: 't1', name: 'master', cwd: '/repo', status: 'working', statusApp: 'pi',
     labels: { [AGENT_LABEL_KEY]: AGENT_LABEL_VALUE, [PEER_LABEL_KEY]: PEER_LABEL_VALUE },
   });
-  const child = terminalInfo({ id: 't2', parent: 't1', cwd: '/wt', status: 'idle', statusApp: 'pi', labels: agentLabels(false) });
+  const child = terminalInfo({ id: 't2', parent: 't1', cwd: '/wt', status: 'idle', statusApp: 'pi',
+    labels: { ...agentLabels(false), 'pihc.task-id': 'task-2', 'pihc.launch-model': 'p/m', 'pihc.launch-thinking': 'high' } });
   const finishedChild = terminalInfo({ id: 't3', parent: 't1', state: 'finished', exitCode: 0, labels: agentLabels(false) });
   const peer = terminalInfo({ id: 't4', name: 'review', status: 'blocked', statusApp: 'pi', labels: agentLabels(true) });
   const finishedPeer = terminalInfo({ id: 't5', state: 'finished', labels: agentLabels(true) });
@@ -43,9 +44,14 @@ test('buildFamily: root lists live children and other live root peers, excluding
   assert.deepEqual(family.peers.map((t) => t.address), ['t4']);
   assert.equal(family.peers[0]?.status, 'blocked');
   assert.equal(family.children[0]?.parent, 't1');
+  assert.equal(family.children[0]?.lifecycle, 'reusable');
+  assert.equal(family.children[0]?.taskId, 'task-2');
+  assert.equal(family.children[0]?.launchModel, 'p/m');
+  assert.equal(family.children[0]?.launchThinking, 'high');
 
   const all = buildFamily({ self, parent: null, agents: [self, child, finishedChild, peer, finishedPeer], includeFinished: true });
   assert.deepEqual(all.children.map((t) => t.address), ['t2', 't3']);
+  assert.equal(all.children[1]?.lifecycle, 'finished');
   assert.deepEqual(all.peers.map((t) => t.address), ['t4', 't5']);
 });
 
