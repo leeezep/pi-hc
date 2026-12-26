@@ -71,7 +71,7 @@ npm run pack:check    # manifest/files/skill/tarball contract check
 npm run hooks:install # enable tracked .githooks (also runs from prepare when safe)
 ```
 
-The tracked `.githooks/pre-commit` hook runs `npm run validate`. CI runs `validate` and `pack:check` on macOS, Linux, and Windows; do not rely on documentation alone to enforce quality.
+The tracked `.githooks/pre-commit` hook runs `npm run validate`. CI and release jobs run `validate` and `pack:check` on macOS only.
 
 ## Git workflow
 
