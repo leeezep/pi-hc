@@ -376,6 +376,7 @@ test('hc_terminal：工具挂载（snippet/guidelines、open/list/GC、core titl
   assert.equal(launched.noNotify, true, 'D45: core must not paste notes into the pi terminal');
   assert.equal(launched.labels, undefined, 'the shell stays out of Herdr tabs/panes (no placement labels)');
   assert.ok(launched.env, 'the caller environment is passed explicitly');
+  assert.equal(launched.env.PI_HC_TOOL_SHELL, '1');
   assert.ok(pi.entries.some(([type]) => type === TERMINALS_CUSTOM_TYPE), 'the registry was appended');
 
   const list = await run(pi, { action: 'list' });

@@ -8,7 +8,7 @@
  */
 import type { HarnessDefinition } from './harness.ts';
 import { listHarnesses, resolveHarness } from './harness-plugins.ts';
-import { parseSubagentSettings, subagentSettingsPath, type ExternalSubagentPolicy } from './subagent-policy.ts';
+import { sanitizeThinkingLevels, parseSubagentSettings, subagentSettingsPath, type ExternalSubagentPolicy } from './subagent-policy.ts';
 import {
   commandHelpText,
   formatHarnessesList,
@@ -22,6 +22,7 @@ import {
   draftExternalPolicyFromSettings,
   policySettingsSection,
   projectSettingsPath,
+  rawHarnessSection,
   readSettingsObject,
   settingsFileHasSubagentPolicy,
   writePolicySettingsFile,
@@ -193,6 +194,27 @@ function applyPatch(
   return { ok: true, policy: validation.settings.external[harnessId] };
 }
 
+/** A new project override must also respect the Pi policy it would shadow. */
+function checkCliThinking(
+  current: Record<string, unknown>,
+  scope: 'system' | 'project',
+  opts: SettingsCliOptions,
+  next: Record<string, unknown>,
+): void {
+  const proposed = rawHarnessSection(next, PI_HARNESS_ID);
+  const existing = rawHarnessSection(current, PI_HARNESS_ID);
+  let allowed = sanitizeThinkingLevels(existing?.thinkingLevels);
+  if (!allowed.length && scope === 'project' && proposed) {
+    const system = opts.systemSettingsPath ?? subagentSettingsPath(opts.env);
+    allowed = sanitizeThinkingLevels(rawHarnessSection(readSettingsObject(system), PI_HARNESS_ID)?.thinkingLevels);
+  }
+  if (!allowed.length) return;
+  const levels = sanitizeThinkingLevels(proposed?.thinkingLevels);
+  if (!levels.length || levels.some(level => !allowed.includes(level))) {
+    throw new Error(`CLI cannot expand or reset Pi thinkingLevels (${allowed.join(', ')}). Ask the user to run /pi-hc-settings in Pi.`);
+  }
+}
+
 function printPolicySaved(
   out: (text: string) => void,
   harnessId: string | null,
@@ -229,7 +251,7 @@ export function runSettingsCli(argv: readonly string[], opts: SettingsCliOptions
       out('  node bin/pi-hc-settings.mjs [--scope ...] show [harness]');
       out('  node bin/pi-hc-settings.mjs [--scope ...] set harness=pi model=<provider/model> thinking=<off..max> [context=<tokens|none>]');
       out('  node bin/pi-hc-settings.mjs [--scope ...] model <provider/model> [--harness <id>]');
-      out('  node bin/pi-hc-settings.mjs [--scope ...] reset [harness]');
+      out('  node bin/pi-hc-settings.mjs [--scope ...] reset [harness]（已有 Pi 思考档位只能收紧，放宽或重置请由用户运行 /pi-hc-settings）');
       out('默认写入系统级 <agentDir>/settings.json；若项目 .pi/settings.json 已定义 pi-hc.subagent，自动写入该项目覆盖层。');
       return 0;
     }
@@ -269,6 +291,8 @@ export function runSettingsCli(argv: readonly string[], opts: SettingsCliOptions
       out(formatHarnessesList(settings, listed.harnesses));
       return 0;
     }
+    const checkWrite = (current: Record<string, unknown>, next: Record<string, unknown>) =>
+      checkCliThinking(current, target.scope, opts, next);
     if (parsed.kind === 'reset') {
       if (parsed.harness && parsed.harness !== PI_HARNESS_ID) {
         const resolved = resolveFromOptions(parsed.harness, opts, cwd);
@@ -278,7 +302,7 @@ export function runSettingsCli(argv: readonly string[], opts: SettingsCliOptions
         }
       }
       const harnessId = parsed.harness ?? null;
-      writePolicySettingsFile(target.path, harnessId, null);
+      writePolicySettingsFile(target.path, harnessId, null, checkWrite);
       printPolicySaved(out, harnessId, null, target);
       if (target.scope === 'system' && settingsFileHasSubagentPolicy(projectSettingsPath(cwd))) {
         out('注意: 当前项目 .pi/settings.json 也定义了 pi-hc.subagent，且优先于系统设置；如需修改项目策略请加 --scope project。');
@@ -291,7 +315,7 @@ export function runSettingsCli(argv: readonly string[], opts: SettingsCliOptions
       err(`pi-hc-settings: ${applied.error}`);
       return 1;
     }
-    writePolicySettingsFile(target.path, parsed.harness, applied.policy);
+    writePolicySettingsFile(target.path, parsed.harness, applied.policy, checkWrite);
     printPolicySaved(out, parsed.harness, applied.policy, target);
     if (target.scope === 'system' && settingsFileHasSubagentPolicy(projectSettingsPath(cwd))) {
       out('注意: 当前项目 .pi/settings.json 也定义了 pi-hc.subagent，且优先于系统设置；刚写入的系统策略可能被项目覆盖。请使用 --scope project 修改项目策略。');

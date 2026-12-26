@@ -125,9 +125,11 @@ export function writePolicySettingsFile(
   path: string,
   harnessId: string | null,
   policy: HarnessPolicy | null,
+  checkWrite?: (current: Record<string, unknown>, next: Record<string, unknown>) => void,
 ): void {
   const current = readSettingsObject(path) ?? {};
   const next = withSubagentPolicyInSettings(current, harnessId, policy);
+  checkWrite?.(current, next);
   const dir = dirname(path);
   const tmp = join(dir, `.${basename(path)}.${process.pid}.${Date.now()}.tmp`);
   mkdirSync(dir, { recursive: true });
@@ -181,7 +183,7 @@ export function resolvePolicyWriteTarget(opts: {
   return { scope: 'system', path: system };
 }
 
-function rawHarnessSection(settings: unknown, harnessId: string): Record<string, unknown> | null {
+export function rawHarnessSection(settings: unknown, harnessId: string): Record<string, unknown> | null {
   const root = isRecord(settings) ? settings['pi-hc'] : undefined;
   const subagent = isRecord(root) ? root.subagent : undefined;
   const harnesses = isRecord(subagent) ? subagent.harnesses : undefined;

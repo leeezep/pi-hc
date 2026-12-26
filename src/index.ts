@@ -78,6 +78,9 @@ export function resolveSessionId(ctx: unknown, sessionFile: string | null): stri
 
 export default async function (pi: ExtensionAPI): Promise<void> {
   const isSubagent = process.env.PI_HC_SUBAGENT === '1';
+  // A tool shell inherits its caller's environment, including any worker identity.
+  // Do not claim the shell as a new root or impersonate the caller.
+  if (process.env.PI_HC_TOOL_SHELL === '1') return;
   let warnedMissingHerdr = false;
   const agentProfile = installAgentProfile(pi);
   registerContextWindowOverride(pi);

@@ -120,9 +120,7 @@ test('pi-hc-settings CLI: set writes system settings, preserves unrelated keys a
 
   const incomplete = run(dirs, ['model', 'magpie/other']);
   assert.equal(incomplete.code, 0, 'model command keeps existing thinking levels');
-  const missingThinking = run(dirs, ['reset']);
-  assert.equal(missingThinking.code, 0);
-  const invalid = run(dirs, ['set', 'harness=pi', 'model=magpie/cheap']);
+  const invalid = run(setup(t), ['set', 'harness=pi', 'model=magpie/cheap']);
   assert.equal(invalid.code, 1);
   assert.match(invalid.stderr, /无法保存策略:.*thinkingLevels must be a non-empty array/);
 });
@@ -155,10 +153,39 @@ test('pi-hc-settings CLI: project override auto-detection, --scope system and re
   if (system2.ok) assert.deepEqual(system2.policy.models, ['magpie/system2']);
 
   const resetProject = run(dirs, ['reset']);
-  assert.equal(resetProject.code, 0, resetProject.stderr);
-  assert.equal('pi-hc' in (JSON.parse(readFileSync(dirs.projectSettings, 'utf8')) as Record<string, unknown>), false);
+  assert.equal(resetProject.code, 1);
+  assert.match(resetProject.stderr, /\/pi-hc-settings/);
+  assert.deepEqual(parseSubagentPolicySettings(JSON.parse(readFileSync(dirs.projectSettings, 'utf8'))), project);
   const after = parseSubagentPolicySettings(JSON.parse(readFileSync(dirs.systemSettings, 'utf8')));
   assert.equal(after.ok, true, 'system policy remains after resetting project override');
+});
+
+test('CLI rejects temporary escalation, reset and new project overrides across invocations', (t) => {
+  const dirs = setup(t);
+  assert.equal(run(dirs, ['set', 'model=p/m', 'thinking=high']).code, 0);
+  const original = readFileSync(dirs.systemSettings, 'utf8');
+  for (const args of [
+    ['--scope', 'system', 'thinking', 'xhigh', '--harness', 'pi'],
+    ['set', 'harness=pi', 'thinking=max'],
+    ['reset'], ['reset', 'pi'],
+    ['--scope', 'project', 'set', 'model=p/m', 'thinking=xhigh'],
+  ]) {
+    const result = run(dirs, args);
+    assert.equal(result.code, 1, args.join(' '));
+    assert.match(result.stderr, /cannot expand or reset.*\/pi-hc-settings/);
+    assert.equal(readFileSync(dirs.systemSettings, 'utf8'), original);
+  }
+  assert.throws(() => readFileSync(dirs.projectSettings), { code: 'ENOENT' });
+  assert.equal(run(dirs, ['thinking', 'medium']).code, 0);
+  assert.equal(run(dirs, ['thinking', 'high']).code, 1);
+});
+
+test('CLI respects sparse Pi levels even when another harness is invalid', (t) => {
+  const dirs = setup(t);
+  writeFileSync(dirs.systemSettings, JSON.stringify({
+    'pi-hc': { subagent: { harnesses: { pi: { model: 'p/m', thinkingLevels: ['high'] }, broken: 42 } } },
+  }));
+  assert.match(run(dirs, ['set', 'model=p/m', 'thinking=high']).stderr, /cannot expand/);
 });
 
 test('pi-hc-settings CLI: external harness model allowlist and unsupported option checks', (t) => {

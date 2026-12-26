@@ -288,6 +288,7 @@ export function registerTerminalTool(pi: TerminalPi, deps: TerminalDeps): void {
     ].join(' '),
     promptSnippet: 'hc_terminal (Herdr): a persistent background shell in its own herdr-core terminal — use for dev servers, REPLs, bounded commands with send wait:true, or multi-step shell work that must keep state between calls.',
     promptGuidelines: [
+      'Use hc_agent for delegation. Pi launched inside hc_terminal cannot manage a separate agent tree.',
       'Prefer bash for one-shot commands. Use hc_terminal only when state must persist (server, REPL, watch loop, interactive prompt) or output appears later; open once and reuse the terminal_id.',
       'hc_terminal send with wait: true returns when the command ends; for a job logging to a file use wait with file instead of sleeping in bash; wait returns the recent tail on timeout — decide from it instead of re-polling.',
       'Close the terminal when the work is done — it keeps running in the background and is never auto-reclaimed.',
@@ -358,7 +359,7 @@ export function registerTerminalTool(pi: TerminalPi, deps: TerminalDeps): void {
       // so opening one never creates a split beside the pi master.
       info = await client.run({
         cwd,
-        env: childEnvironment(process.env, {}),
+        env: childEnvironment(process.env, { PI_HC_TOOL_SHELL: '1' }),
         noNotify: true,
       });
     } catch (e) {
