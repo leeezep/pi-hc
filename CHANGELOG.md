@@ -4,10 +4,16 @@ pi shows the entries newer than your last seen version under "Extension Updates"
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-26
+
 ### Added
 
 - Group direct-child reports by task in one parent message at turn boundaries. Queued user input takes priority. Idle parents gather reports for 200 ms before waking.
 - Save incoming reports in the Pi session and restore only uncommitted reports on its active branch. Add parent-scoped `hc_agent history` pages for task summaries, recovery details and reports. Plugins may return a public session ID and optional recovery argv.
+
+### Changed
+
+- Shorten standing instructions for delegation and coordination. Keep detailed setup guidance in `hc_agent help` and show task titles and sources once per group when possible.
 
 ## [0.10.0] - 2026-12-26
 
