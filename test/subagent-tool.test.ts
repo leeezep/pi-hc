@@ -226,7 +226,7 @@ test('subagent spawn: thinking is required; model :level suffix must match; rest
   assert.match(tool.promptSnippet ?? '', /fork/i);
   assert.ok(tool.promptGuidelines?.some((line) => /`thinking` is REQUIRED/.test(line) && /DeepSeek V4\.1/.test(line) && /architecture design/.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /model :level suffix/.test(line) && /must match thinking/.test(line)));
-  assert.ok(tool.promptGuidelines?.some((line) => /pi-hc\.subagent/.test(line) && /missing or invalid/i.test(line) && /never edit settings files directly/i.test(line) && /bin\/pi-hc-settings\.mjs/.test(line) && /--scope project/.test(line)));
+  assert.ok(tool.promptGuidelines?.some((line) => /pi-hc\.subagent/.test(line) && /missing or invalid/i.test(line) && /never edit settings files directly/i.test(line) && /bin[\\/]pi-hc-settings\.mjs/.test(line) && /--scope project/.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /harnessPlugins/.test(line) && /PI_HC_HARNESS_PLUGINS/.test(line) && /do not edit settings directly/i.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /project \.pi\/settings\.json override takes precedence/i.test(line)));
   assert.ok(tool.promptGuidelines?.some((line) => /sibling workers/i.test(line) && /direct children/i.test(line)));
