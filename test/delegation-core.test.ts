@@ -46,14 +46,8 @@ test('buildDelegationSection: identity, self pane, and the delivery contract are
   assert.match(text, /Task: refactor auth flow\. You are pane wD:p2/);
   assert.match(text, /You are pane wD:p2/);
   assert.match(text, /hc_agents action send/);
-  assert.match(text, /hc_agents action list/);
-  assert.match(text, /sibling workers/i);
-  assert.match(text, /siblings cannot read each other/i);
-  assert.match(text, /master agent decides from the user task/i);
-  assert.match(text, /hc from=/);
-  assert.match(text, /one completion report.*checks and results.*risks or blockers/);
-  assert.match(text, /Skip courtesy replies/);
-  assert.match(text, /report exactly what blocks you/);
+  assert.match(text, /without target.*report blockers.*one completion report.*checks and results.*risks/);
+  assert.ok(text.length < 400);
   // Unknown parent ids degrade to placeholders instead of empty strings.
   const bare = buildDelegationSection({ ...CTX, parentPaneId: '', parentSessionId: '' }, '');
   assert.match(bare, /master pane unknown pane \(session unknown session\)/);

@@ -49,7 +49,10 @@ test('hc_agents ls lists every core terminal with labels and honors include_fini
   const description = typeof tool.description === 'string' ? tool.description : '';
   assert.match(description, /Sibling workers can coordinate/i);
   assert.match(description, /siblings cannot read each other/i);
-  assert.ok(tool.promptGuidelines?.some((line) => /Sibling workers can coordinate/i.test(line) && /hc_agents action read cannot read a sibling/i.test(line)));
+  const guidance = tool.promptGuidelines?.join(' ') ?? '';
+  assert.match(guidance, /wait instead of polling/);
+  assert.match(guidance, /agent reports within user scope/);
+  assert.ok(guidance.length < 500);
   const schema = tool.parameters as { properties: Record<string, { description?: string; default?: unknown; minItems?: number }> };
   assert.match(schema.properties.action!.description ?? '', /default list/);
   assert.match(schema.properties.action!.description ?? '', /send -> target \+ message/);
